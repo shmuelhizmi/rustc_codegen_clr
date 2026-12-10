@@ -156,7 +156,10 @@ impl CExporter {
                 Type::Int(Int::I32) => format!("(int32_t)((uint32_t)({lhs}) + (uint32_t)({rhs}))"),
                 Type::Int(Int::I16) => format!("(int16_t)((uint16_t)({lhs}) + (uint16_t)({rhs}))"),
                 Type::Int(Int::I8) => format!("(int8_t)((uint8_t)({lhs}) + (uint8_t)({rhs}))"),
-
+                // C does arithmetic on anything narrower than `int` in `int`: without the cast back, 0 - 2 in
+                // `uint8_t` is -2 and not 254 to whatever reads the result before it is stored.
+                Type::Int(Int::U8) => format!("(uint8_t)(({lhs}) + ({rhs}))"),
+                Type::Int(Int::U16) => format!("(uint16_t)(({lhs}) + ({rhs}))"),
                 Type::Int(_) => format!("({lhs}) + ({rhs})"),
                 _ => todo!("can't add {}", tpe.mangle(asm)),
             },
@@ -189,6 +192,8 @@ impl CExporter {
                 Type::Int(Int::ISize) => {
                     format!("(intptr_t)((uintptr_t)({lhs}) - (uintptr_t)({rhs}))")
                 }
+                Type::Int(Int::U8) => format!("(uint8_t)(({lhs}) - ({rhs}))"),
+                Type::Int(Int::U16) => format!("(uint16_t)(({lhs}) - ({rhs}))"),
                 Type::Float(_) | Type::Int(_) => format!("({lhs}) - ({rhs})"),
                 _ => todo!(),
             },
@@ -209,6 +214,7 @@ impl CExporter {
                     Int::I64 => format!("(int64_t)((uint64_t)({lhs}) * (uint64_t)({rhs}))"),
                     Int::ISize => format!("(intptr_t)((uintptr_t)({lhs}) * (uintptr_t)({rhs}))"),
                     Int::U16 => format!("(uint16_t)(((uint32_t)({lhs})) * ((uint32_t)({rhs})))"),
+                    Int::U8 => format!("(uint8_t)(({lhs}) * ({rhs}))"),
                     _ => format!("({lhs}) * ({rhs})"),
                 },
                 _ => todo!(),
@@ -299,6 +305,8 @@ impl CExporter {
                 Type::Int(Int::I32) => format!("(int32_t)((uint32_t)({lhs}) << ({rhs}))"),
                 Type::Int(Int::I64) => format!("(int64_t)((uint64_t)({lhs}) << ({rhs}))"),
                 Type::Int(Int::ISize) => format!("(intptr_t)((uintptr_t)({lhs}) << ({rhs}))"),
+                Type::Int(Int::U8) => format!("(uint8_t)(({lhs}) << ({rhs}))"),
+                Type::Int(Int::U16) => format!("(uint16_t)(({lhs}) << ({rhs}))"),
                 Type::Int(_) => format!("({lhs}) << ({rhs})"),
                 _ => todo!("can't shl {tpe:?}"),
             },
@@ -461,6 +469,9 @@ impl CExporter {
                         Type::Int(wide @ (Int::I128 | Int::U128)) => {
                             format!("{}_NOT({value})", wide_prefix(wide))
                         }
+                        // `~` gives an `int` for these: all the bits above the type's own are set.
+                        Type::Int(Int::U8) => format!("(uint8_t)(~({value}))"),
+                        Type::Int(Int::U16) => format!("(uint16_t)(~({value}))"),
                         _ => format!("~({value})"),
                     }
                 }
