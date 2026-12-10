@@ -22,3 +22,4 @@ test/out
 config.toml
 rust/
 cargo_tests/spinacz/target/
+cargo_tests/std_sync/tests/

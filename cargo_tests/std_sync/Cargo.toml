@@ -1,0 +1,25 @@
+# The standard library's own `sync`, `thread` and `thread_local` tests, as a project that builds outside the
+# compiler's tree. `tests/` is not kept here: `prepare.sh` copies it from the toolchain's `rust-src`, so the tests
+# are always the ones written for the standard library being built.
+[package]
+name = "std_sync"
+version = "0.1.0"
+edition = "2024"
+
+[dev-dependencies]
+rand = { version = "0.9.0", default-features = false, features = ["alloc"] }
+rand_xorshift = "0.4.0"
+
+[[test]]
+name = "sync"
+path = "tests/sync/lib.rs"
+
+[[test]]
+name = "thread_local"
+path = "tests/thread_local/lib.rs"
+
+[[test]]
+name = "thread"
+path = "tests/thread.rs"
+
+[workspace]
