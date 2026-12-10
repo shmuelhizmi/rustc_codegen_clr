@@ -98,7 +98,12 @@ pub fn handle_intrinsic<'tcx>(
     match fn_name {
         "arith_offset" => vec![arith_offset(args, destination, call_instance, ctx)],
         "breakpoint" => vec![breakpoint(args)],
-        "cold_path" | "assert_inhabited" | "assert_zero_valid" | "const_deallocate" => {
+        "cold_path"
+        | "assert_inhabited"
+        | "assert_zero_valid"
+        | "assert_mem_uninitialized_valid"
+        | "atomic_singlethreadfence"
+        | "const_deallocate" => {
             vec![V1Root::Nop]
         }
         "black_box" => vec![black_box(args, destination, call_instance, ctx)],
@@ -295,8 +300,8 @@ pub fn handle_intrinsic<'tcx>(
             }]
         }
         "atomic_xadd" => call_atomic(args, destination, ctx, atomic_add),
-        "atomic_umin" => call_atomic(args, destination, ctx, atomic_min),
-        "atomic_umax" => call_atomic(args, destination, ctx, atomic_max),
+        "atomic_umin" | "atomic_min" => call_atomic(args, destination, ctx, atomic_min),
+        "atomic_umax" | "atomic_max" => call_atomic(args, destination, ctx, atomic_max),
         "atomic_xchg" => vec![atomic::xchg(args, destination, ctx)],
         // TODO: ensure those intrinsics are sound in C. perhaps time for a new cillyIR node?
         "ptr_offset_from_unsigned" => {
@@ -334,24 +339,7 @@ pub fn handle_intrinsic<'tcx>(
         "ptr_offset_from" => vec![ptr::ptr_offset_from(args, destination, call_instance, ctx)],
         "saturating_add" => vec![saturating_add(args, destination, ctx, call_instance)],
         "saturating_sub" => vec![saturating_sub(args, destination, ctx, call_instance)],
-        "min_align_of_val" => {
-            debug_assert_eq!(
-                args.len(),
-                1,
-                "The intrinsic `min_align_of_val` MUST take in exactly 1 argument!"
-            );
-            let tpe = ctx.monomorphize(
-                call_instance.args[0]
-                    .as_type()
-                    .expect("needs_drop works only on types!"),
-            );
-            let align = rustc_codegen_clr_type::align_of(tpe, ctx.tcx());
-            vec![place_set(
-                destination,
-                conv_usize!(V1Node::V2(ctx.alloc_node(align))),
-                ctx,
-            )]
-        }
+        "align_of_val" => vec![type_info::align_of_val(args, destination, ctx, call_instance)],
         // .NET guarantees all loads are tear-free. TODO: what bout C?
         "atomic_load" => {
             //I am not sure this is implemented properly
@@ -631,6 +619,38 @@ pub fn handle_intrinsic<'tcx>(
                 ctx,
             )]
         }
+        "sin" | "cos" | "exp" | "exp2" | "log" | "log10" | "log2" => {
+            let name = match fn_name {
+                "sin" => "Sin",
+                "cos" => "Cos",
+                "exp" => "Exp",
+                "exp2" => "Exp2",
+                "log" => "Log",
+                "log10" => "Log10",
+                _ => "Log2",
+            };
+            let float = float_of_arg(&args[0].node, ctx);
+            float_unop(args, destination, ctx, float, name)
+        }
+        "fadd_fast" | "fadd_algebraic" | "fsub_fast" | "fsub_algebraic" | "fmul_fast"
+        | "fmul_algebraic" | "fdiv_fast" | "fdiv_algebraic" | "frem_fast" | "frem_algebraic" => {
+            let lhs = handle_operand(&args[0].node, ctx);
+            let rhs = handle_operand(&args[1].node, ctx);
+            let res = match &fn_name[..4] {
+                "fadd" => lhs + rhs,
+                "fsub" => V1Node::Sub(Box::new(lhs), Box::new(rhs)),
+                "fmul" => lhs * rhs,
+                "fdiv" => V1Node::Div(Box::new(lhs), Box::new(rhs)),
+                _ => V1Node::Rem(Box::new(lhs), Box::new(rhs)),
+            };
+            vec![place_set(destination, res, ctx)]
+        }
+        "nontemporal_store" | "unaligned_volatile_store" => {
+            let addr = handle_operand(&args[0].node, ctx);
+            let val = handle_operand(&args[1].node, ctx);
+            let arg_ty = ctx.monomorphize(args[1].node.ty(ctx.body(), ctx.tcx()));
+            vec![ptr_set_op(arg_ty.into(), ctx, addr, val)]
+        }
         "sinf32" => float_unop(args, destination, ctx, Float::F32, "Sin"),
         "sinf64" => float_unop(args, destination, ctx, Float::F64, "Sin"),
         "cosf32" => float_unop(args, destination, ctx, Float::F32, "Cos"),
@@ -701,12 +721,13 @@ pub fn handle_intrinsic<'tcx>(
                 3,
                 "The intrinsic `catch_unwind` MUST take in exactly 3 arguments!"
             );
-            let try_fn = handle_operand(&args[0].node, ctx);
-            let data_ptr = handle_operand(&args[1].node, ctx);
-            let catch_fn = handle_operand(&args[2].node, ctx);
             let uint8_ptr = ctx.nptr(Type::Int(Int::U8));
             let try_ptr = ctx.sig([uint8_ptr], Type::Void);
             let catch_ptr = ctx.sig([uint8_ptr, uint8_ptr], Type::Void);
+            // The intrinsic is generic over what its data pointer points to; the builtin takes bytes.
+            let try_fn = handle_operand(&args[0].node, ctx).cast_ptr(Type::FnPtr(try_ptr));
+            let data_ptr = handle_operand(&args[1].node, ctx).cast_ptr(uint8_ptr);
+            let catch_fn = handle_operand(&args[2].node, ctx).cast_ptr(Type::FnPtr(catch_ptr));
             let catch_unwind = MethodRef::new(
                 *ctx.main_module(),
                 ctx.alloc_string("catch_unwind"),
@@ -717,12 +738,15 @@ pub fn handle_intrinsic<'tcx>(
                 MethodKind::Static,
                 vec![].into(),
             );
+            // The builtin gives a number that is not zero when it caught a panic; the intrinsic gives a bool.
+            let caught = call!(
+                ctx.alloc_methodref(catch_unwind),
+                [try_fn, data_ptr, catch_fn]
+            );
+            let zero = V1Node::V2(ctx.alloc_node(0_i32));
             vec![place_set(
                 destination,
-                call!(
-                    ctx.alloc_methodref(catch_unwind),
-                    [try_fn, data_ptr, catch_fn]
-                ),
+                V1Node::Gt(Box::new(caught), Box::new(zero)),
                 ctx,
             )]
         }
@@ -1119,6 +1143,14 @@ fn demangled_to_stem(s: &str) -> &str {
         res = Some(element);
     }
     res.unwrap()
+}
+/// The float type of an operand of a float intrinsic that is generic over its float.
+fn float_of_arg<'tcx>(arg: &Operand<'tcx>, ctx: &mut MethodCompileCtx<'tcx, '_>) -> Float {
+    let ty = ctx.monomorphize(arg.ty(ctx.body(), ctx.tcx()));
+    match ctx.type_from_cache(ty) {
+        Type::Float(float) => float,
+        other => panic!("A float intrinsic got an operand of type {other:?}"),
+    }
 }
 fn float_unop<'tcx>(
     args: &[Spanned<Operand<'tcx>>],

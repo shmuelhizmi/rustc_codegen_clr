@@ -70,7 +70,9 @@ pub fn sig_from_instance_<'tcx>(
         ))?,*/
         _ => todo!("Unsuported ABI:{internal_abi:?}"),
     }
-    Ok(FnSig::new(args, ret))
+    let mut sig = FnSig::new(args, ret);
+    sig.set_variadic(fn_abi.c_variadic);
+    Ok(sig)
 }
 
 /// Checks if this function is variadic.

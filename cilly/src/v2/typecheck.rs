@@ -671,7 +671,8 @@ impl CILNode {
                 let (mref, args, _is_pure) = call_info.as_ref();
                 let mref = asm[*mref].clone();
                 let inputs: Box<[_]> = mref.stack_inputs(asm).into();
-                if args.len() != inputs.len() {
+                let variadic = asm[mref.sig()].is_variadic();
+                if args.len() != inputs.len() && !(variadic && args.len() > inputs.len()) {
                     return Err(TypeCheckError::CallArgcWrong {
                         expected: inputs.len(),
                         got: args.len(),
@@ -1132,7 +1133,7 @@ impl CILRoot {
                     crate::cilnode::MethodKind::Static => {
                         let expected = call_sig.inputs().len();
                         let got = args.len();
-                        if expected != got {
+                        if expected != got && !(call_sig.is_variadic() && got > expected) {
                             return Err(TypeCheckError::CallArgcWrong {
                                 expected,
                                 got,

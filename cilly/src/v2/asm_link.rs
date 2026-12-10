@@ -59,13 +59,15 @@ impl Assembly {
         self.alloc_class_ref(ClassRef::new(name, asm, cref.is_valuetype(), generics))
     }
     pub(crate) fn translate_sig(&mut self, source: &Assembly, sig: &FnSig) -> FnSig {
-        FnSig::new(
+        let mut translated = FnSig::new(
             sig.inputs()
                 .iter()
                 .map(|tpe| self.translate_type(source, *tpe))
                 .collect::<Box<_>>(),
             self.translate_type(source, *sig.output()),
-        )
+        );
+        translated.set_variadic(sig.is_variadic());
+        translated
     }
     pub(crate) fn translate_field(&mut self, source: &Assembly, field: FieldDesc) -> FieldDesc {
         let name = self.alloc_string(source[field.name()].as_ref());

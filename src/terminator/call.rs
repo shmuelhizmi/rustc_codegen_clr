@@ -578,15 +578,6 @@ pub fn call_inner<'tcx>(
         let res_calc = handle_operand(&arg.node, ctx);
         call_args.push(res_calc);
     }
-    if crate::function_sig::is_fn_variadic(fn_type, ctx.tcx()) {
-        signature.set_inputs(
-            args.iter()
-                .map(|operand| {
-                    ctx.type_from_cache(ctx.monomorphize(operand.node.ty(ctx.body(), ctx.tcx())))
-                })
-                .collect::<Box<_>>(),
-        );
-    }
     if args.len() < signature.inputs().len() {
         let tpe: cilly::Type = signature.inputs()[signature.inputs().len() - 1];
         // let arg_len = args.len();

@@ -18,6 +18,25 @@ impl CallInfo {
         function: Instance<'tcx>,
         ctx: &mut MethodCompileCtx<'tcx, '_>,
     ) -> Self {
+        // The compiler computes no ABI for a function that names an LLVM intrinsic: its declared signature is all
+        // there is.
+        if let rustc_middle::ty::InstanceKind::LlvmIntrinsic(_) = function.def {
+            let fn_ty = function.ty(
+                ctx.tcx(),
+                rustc_middle::ty::TypingEnv::fully_monomorphized(),
+            );
+            let declared = fn_ty.fn_sig(ctx.tcx()).skip_binder();
+            let inputs: Vec<_> = declared
+                .inputs()
+                .iter()
+                .map(|ty| get_type(ctx.monomorphize(*ty), ctx))
+                .collect();
+            let output = get_type(ctx.monomorphize(declared.output()), ctx);
+            return Self {
+                sig: FnSig::new(inputs, output),
+                split_last_tuple: false,
+            };
+        }
         let fn_abi = ctx.tcx().fn_abi_of_instance(PseudoCanonicalInput {
             typing_env: rustc_middle::ty::TypingEnv::fully_monomorphized(),
             value: (function, List::empty()),
@@ -68,14 +87,8 @@ impl CallInfo {
             _ => todo!("Unsuported ABI:{internal_abi:?}"),
         };
         let mut sig = FnSig::new(args, ret);
-        if fn_abi.c_variadic {
-            let remaining = fn_abi.args[(fn_abi.fixed_count as usize)..]
-                .iter()
-                .map(|ty| get_type(ctx.monomorphize(ty.layout.ty), ctx));
-            let mut inputs = sig.inputs().to_vec();
-            inputs.extend(remaining);
-            sig.set_inputs(inputs);
-        }
+        // The signature of a C-variadic function is its fixed parameters; each call passes the rest.
+        sig.set_variadic(fn_abi.c_variadic);
         Self {
             sig,
             split_last_tuple,

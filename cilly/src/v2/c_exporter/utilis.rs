@@ -3,6 +3,115 @@ use crate::utilis::encode;
 use super::super::{asm::MAIN_MODULE, method::LocalDef, Assembly, Float, Int, MethodRef, Type};
 
 use fxhash::{hash64, FxHashSet, FxHasher};
+use std::sync::RwLock;
+
+/// Foreign functions whose declaration a system header of the C header gives and whose prototype from a Rust
+/// declaration does not agree with it: they are called under their own name, through the header's declaration.
+const SYSTEM_DECLARED: &[&str] = &[
+    "printf",
+    "puts",
+    "memcmp",
+    "memcpy",
+    "strlen",
+    "rename",
+    "realpath",
+    "unsetenv",
+    "setenv",
+    "getenv",
+    "syscall",
+    "fcntl",
+    "execvp",
+    "pthread_getattr_np",
+    "ioctl",
+    "pthread_attr_destroy",
+    "pthread_attr_init",
+    "pthread_attr_getstack",
+    "sched_getaffinity",
+    "sigemptyset",
+    "sigaction",
+    "sigaltstack",
+    "poll",
+    "malloc",
+    "realloc",
+    "free",
+];
+/// The functions and macros the C header defines itself, read from its text: a `#define` names one, and so does
+/// a parameter list outside of every body that a body follows.
+static HEADER_DEFINED: std::sync::LazyLock<FxHashSet<&'static str>> = std::sync::LazyLock::new(|| {
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut names = FxHashSet::default();
+    for header in [include_str!("c_header.h"), include_str!("c_int128.h")] {
+        for line in header.lines() {
+            if let Some(defined) = line.trim_start().strip_prefix("#define ") {
+                let defined = defined.trim_start();
+                let end = defined.find(|c| !is_ident(c)).unwrap_or(defined.len());
+                names.insert(&defined[..end]);
+            }
+        }
+        // The name before the last parameter list opened outside of every body, and where that list closed.
+        let mut candidate: Option<(&'static str, usize)> = None;
+        let (mut braces, mut parens) = (0_usize, 0_usize);
+        for (at, c) in header.char_indices() {
+            match c {
+                '(' => {
+                    if braces == 0 && parens == 0 {
+                        let before = header[..at].trim_end();
+                        let start = before.rfind(|c| !is_ident(c)).map_or(0, |at| at + 1);
+                        candidate = Some((&before[start..], 0));
+                    }
+                    parens += 1;
+                }
+                ')' => {
+                    parens = parens.saturating_sub(1);
+                    if braces == 0 && parens == 0 {
+                        candidate = candidate.map(|(name, _)| (name, at + 1));
+                    }
+                }
+                '{' => {
+                    if braces == 0 {
+                        if let Some((name, closed)) = candidate {
+                            if closed != 0 && header[closed..at].trim().is_empty() && !name.is_empty() {
+                                names.insert(name);
+                            }
+                        }
+                    }
+                    braces += 1;
+                }
+                '}' => braces = braces.saturating_sub(1),
+                ';' if braces == 0 && parens == 0 => candidate = None,
+                _ => {}
+            }
+        }
+    }
+    names
+});
+/// Whether a foreign function of this name is called under its own name, with no declaration from the program.
+pub(super) fn is_header_declared(name: &str) -> bool {
+    SYSTEM_DECLARED.contains(&name) || HEADER_DEFINED.contains(name)
+}
+/// The names of the foreign functions the program declares itself. Their C names carry `EXTERN_PREFIX`, so a
+/// prototype made from a Rust declaration never meets the one a system header gives the same function.
+static DECLARED_EXTERNS: RwLock<Option<FxHashSet<super::super::Interned<super::super::IString>>>> =
+    RwLock::new(None);
+pub(super) const EXTERN_PREFIX: &str = "rcl_ext_";
+/// Records which foreign functions the exported program declares itself.
+pub(super) fn set_declared_externs(asm: &Assembly) {
+    let names = asm
+        .method_defs()
+        .values()
+        .filter(|def| def.resolved_implementation(asm).is_extern())
+        .filter(|def| !is_header_declared(&asm[def.name()]))
+        .map(|def| def.name())
+        .collect();
+    *DECLARED_EXTERNS.write().unwrap() = Some(names);
+}
+fn is_declared_extern(mref: &MethodRef) -> bool {
+    DECLARED_EXTERNS
+        .read()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|names| names.contains(&mref.name()))
+}
 /// Finds the name of this local
 pub(super) fn local_name(locals: &[LocalDef], asm: &Assembly, loc: u32) -> String {
     // If the name of this local repeats, use the L form.
@@ -146,6 +255,8 @@ pub(super) fn mref_to_name(mref: &MethodRef, asm: &Assembly) -> String {
 
         let stem = class_member_name(&class_name, &mname);
         format!("{stem}{mangled}")
+    } else if class_name == MAIN_MODULE && is_declared_extern(mref) {
+        format!("{EXTERN_PREFIX}{mname}")
     } else {
         class_member_name(&class_name, &mname)
     }

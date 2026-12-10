@@ -160,6 +160,16 @@ pub fn add_fn<'tcx, 'asm, 'a: 'asm>(
         );
         return Ok(());
     }
+    // A naked function is assembly alone: there is no body to lower.
+    if ctx
+        .tcx()
+        .codegen_fn_attrs(ctx.instance().def_id())
+        .flags
+        .contains(rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags::NAKED)
+    {
+        eprintln!("Unsuported item - naked function {name}");
+        return Ok(());
+    }
     let mir = ctx.tcx().instance_mir(ctx.instance().def);
     let mut ctx = ctx.with_body(mir);
     let ctx = &mut ctx;
@@ -235,6 +245,7 @@ pub fn add_fn<'tcx, 'asm, 'a: 'asm>(
         vec![]
     };
     let sig_idx = ctx.alloc_sig(sig.clone());
+    ctx.begin_temps(locals.len());
     // Used for type-checking the CIL to ensure its validity.
     for (last_bb_id, block_data) in blocks.into_iter().enumerate() {
         let mut trees = Vec::new();
@@ -253,6 +264,7 @@ pub fn add_fn<'tcx, 'asm, 'a: 'asm>(
                     rustc_middle::ty::print::with_no_trimmed_paths! {vec![(V1Root::throw(&format!("Tired to run a statement {statement:?} which failed to compile with error message {err:?}."),ctx).into())]}
                 }
             };
+            locals.extend(ctx.take_temps().into_iter().map(|tpe| (None, tpe)));
             for tree in &mut statement_tree {
                 let tmp = CILRoot::from_v1(tree.root(), ctx);
                 *tree.root_mut() = cilly::cil_root::V1Root::V2(ctx.alloc_root(tmp));
@@ -277,6 +289,7 @@ pub fn add_fn<'tcx, 'asm, 'a: 'asm>(
             let mut term_trees = terminator_to_ops(term, ctx).unwrap_or_else(|err| {
                 panic!("Could not compile terminator {term:?} because {err:?}")
             });
+            locals.extend(ctx.take_temps().into_iter().map(|tpe| (None, tpe)));
             for tree in &mut term_trees {
                 let tmp = CILRoot::from_v1(tree.root(), ctx);
                 *tree.root_mut() = cilly::cil_root::V1Root::V2(ctx.alloc_root(tmp));

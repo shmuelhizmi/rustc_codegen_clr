@@ -281,6 +281,18 @@ fn main() {
             }
         }),
     );
+    // The marker a program calls to say it relies on the allocator shim: a function that does nothing.
+    overrides.insert(
+        final_assembly.alloc_string("__rust_no_alloc_shim_is_unstable_v2"),
+        Box::new(|_, asm: &mut Assembly| MethodImpl::MethodBody {
+            blocks: vec![BasicBlock::new(
+                vec![asm.alloc_root(CILRoot::VoidRet)],
+                0,
+                None,
+            )],
+            locals: vec![],
+        }),
+    );
     if *NO_UNWIND {
         cilly::builtins::insert_exeception_stub(&mut final_assembly, &mut overrides);
     } else {
@@ -428,6 +440,7 @@ fn main() {
     cilly::builtins::atomics::generate_all_atomics(&mut final_assembly, &mut overrides);
     cilly::builtins::transmute(&mut final_assembly, &mut overrides);
     cilly::builtins::create_slice(&mut final_assembly, &mut overrides);
+    cilly::builtins::store_fat_ptr(&mut final_assembly, &mut overrides);
     cilly::builtins::ovf_check_tuple(&mut final_assembly, &mut overrides);
     cilly::builtins::uninit_val(&mut final_assembly, &mut overrides);
 

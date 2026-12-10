@@ -87,11 +87,34 @@ pub fn unaligned_read(asm: &mut Assembly, patcher: &mut MissingMethodPatcher) {
     patcher.insert(name, Box::new(generator));
 }
 
+/// The argument `index` of the allocator function `mref` as the one-word type `word`. The standard library passes
+/// an alignment and a non-null pointer as wrappers around the word, which have the word's bytes.
+fn word_arg(
+    asm: &mut Assembly,
+    mref: Interned<MethodRef>,
+    index: u32,
+    word: Type,
+) -> Interned<CILNode> {
+    let tpe = asm[asm[mref].sig()].inputs()[index as usize];
+    if matches!(tpe, Type::Int(_) | Type::Ptr(_)) {
+        return asm.alloc_node(CILNode::LdArg(index));
+    }
+    let addr = asm.alloc_node(CILNode::LdArgA(index));
+    let addr = asm.cast_ptr(addr, word);
+    asm.load(addr, word)
+}
+fn usize_arg(asm: &mut Assembly, mref: Interned<MethodRef>, index: u32) -> Interned<CILNode> {
+    word_arg(asm, mref, index, Type::Int(Int::USize))
+}
+fn ptr_arg(asm: &mut Assembly, mref: Interned<MethodRef>, index: u32) -> Interned<CILNode> {
+    let void_ptr = asm.nptr(Type::Void);
+    word_arg(asm, mref, index, void_ptr)
+}
 fn insert_rust_alloc(asm: &mut Assembly, patcher: &mut MissingMethodPatcher) {
     let name = asm.alloc_string("__rust_alloc");
-    let generator = move |_, asm: &mut Assembly| {
+    let generator = move |mref, asm: &mut Assembly| {
         let size = asm.alloc_node(CILNode::LdArg(0));
-        let align = asm.alloc_node(CILNode::LdArg(1));
+        let align = usize_arg(asm, mref, 1);
         let void_ptr = asm.nptr(Type::Void);
         let sig = asm.sig([Type::Int(Int::USize), Type::Int(Int::USize)], void_ptr);
         let aligned_alloc = asm.alloc_string("AlignedAlloc");
@@ -131,9 +154,9 @@ fn insert_rust_alloc(asm: &mut Assembly, patcher: &mut MissingMethodPatcher) {
 }
 fn insert_rust_alloc_zeroed(asm: &mut Assembly, patcher: &mut MissingMethodPatcher) {
     let name = asm.alloc_string("__rust_alloc_zeroed");
-    let generator = move |_, asm: &mut Assembly| {
+    let generator = move |mref, asm: &mut Assembly| {
         let size = asm.alloc_node(CILNode::LdArg(0));
-        let align = asm.alloc_node(CILNode::LdArg(1));
+        let align = usize_arg(asm, mref, 1);
         let void_ptr = asm.nptr(Type::Void);
         let void_idx = asm.alloc_type(Type::Void);
         let sig = asm.sig([Type::Int(Int::USize), Type::Int(Int::USize)], void_ptr);
@@ -255,17 +278,46 @@ pub fn create_slice(asm: &mut Assembly, patcher: &mut MissingMethodPatcher) {
     };
     patcher.insert(name, Box::new(generator));
 }
+/// `store_fat_ptr(dst, data, metadata)` writes a fat pointer to `dst` and gives `dst` back: an expression uses it
+/// to get the address of a fat pointer it has just made.
+pub fn store_fat_ptr(asm: &mut Assembly, patcher: &mut MissingMethodPatcher) {
+    let name = asm.alloc_string("store_fat_ptr");
+    let generator = move |mref: Interned<MethodRef>, asm: &mut Assembly| {
+        let Type::Ptr(fat) = asm[asm[mref].sig()].inputs()[0] else {
+            panic!("store_fat_ptr takes a pointer to a fat pointer")
+        };
+        let fat = asm[fat].as_class_ref().unwrap();
+        let dst = asm.alloc_node(CILNode::LdArg(0));
+        let data = asm.alloc_node(CILNode::LdArg(1));
+        let meta = asm.alloc_node(CILNode::LdArg(2));
+        let data_ptr = Interned::data_ptr(asm, fat);
+        let metadata = Interned::metadata(asm, fat);
+        MethodImpl::MethodBody {
+            blocks: vec![BasicBlock::new(
+                vec![
+                    asm.alloc_root(CILRoot::SetField(Box::new((data_ptr, dst, data)))),
+                    asm.alloc_root(CILRoot::SetField(Box::new((metadata, dst, meta)))),
+                    asm.alloc_root(CILRoot::Ret(dst)),
+                ],
+                0,
+                None,
+            )],
+            locals: vec![],
+        }
+    };
+    patcher.insert(name, Box::new(generator));
+}
 fn insert_rust_realloc(asm: &mut Assembly, patcher: &mut MissingMethodPatcher, use_libc: bool) {
     let name = asm.alloc_string("__rust_realloc");
     if use_libc {
-        let generator = move |_, asm: &mut Assembly| {
-            let ptr = asm.alloc_node(CILNode::LdArg(0));
+        let generator = move |mref, asm: &mut Assembly| {
+            let ptr = ptr_arg(asm, mref, 0);
             let void_idx = asm.alloc_type(Type::Void);
             let ptr = asm.alloc_node(CILNode::PtrCast(
                 ptr,
                 Box::new(super::cilnode::PtrCastRes::Ptr(void_idx)),
             ));
-            let align = asm.alloc_node(CILNode::LdArg(2));
+            let align = usize_arg(asm, mref, 2);
 
             let align = asm.alloc_node(CILNode::IntCast {
                 input: align,
@@ -324,9 +376,9 @@ fn insert_rust_realloc(asm: &mut Assembly, patcher: &mut MissingMethodPatcher, u
         };
         patcher.insert(name, Box::new(generator));
     } else {
-        let generator = move |_, asm: &mut Assembly| {
-            let ptr = asm.alloc_node(CILNode::LdArg(0));
-            let align = asm.alloc_node(CILNode::LdArg(2));
+        let generator = move |mref, asm: &mut Assembly| {
+            let ptr = ptr_arg(asm, mref, 0);
+            let align = usize_arg(asm, mref, 2);
             let new_size = asm.alloc_node(CILNode::LdArg(3));
             let align = asm.alloc_node(CILNode::IntCast {
                 input: align,
@@ -365,8 +417,8 @@ fn insert_rust_realloc(asm: &mut Assembly, patcher: &mut MissingMethodPatcher, u
 fn insert_rust_dealloc(asm: &mut Assembly, patcher: &mut MissingMethodPatcher, use_libc: bool) {
     let name = asm.alloc_string("__rust_dealloc");
     if use_libc {
-        let generator = move |_, asm: &mut Assembly| {
-            let ldarg_0 = asm.alloc_node(CILNode::LdArg(0));
+        let generator = move |mref, asm: &mut Assembly| {
+            let ldarg_0 = ptr_arg(asm, mref, 0);
             let void_idx = asm.alloc_type(Type::Void);
             let ldarg_0 = asm.alloc_node(CILNode::PtrCast(
                 ldarg_0,
@@ -392,8 +444,8 @@ fn insert_rust_dealloc(asm: &mut Assembly, patcher: &mut MissingMethodPatcher, u
         };
         patcher.insert(name, Box::new(generator));
     } else {
-        let generator = move |_, asm: &mut Assembly| {
-            let ldarg_0 = asm.alloc_node(CILNode::LdArg(0));
+        let generator = move |mref, asm: &mut Assembly| {
+            let ldarg_0 = ptr_arg(asm, mref, 0);
             let void_ptr = asm.nptr(Type::Void);
             let sig = asm.sig([void_ptr], Type::Void);
             let aligned_realloc = asm.alloc_string("AlignedFree");

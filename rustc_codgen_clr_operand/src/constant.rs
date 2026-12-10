@@ -464,124 +464,16 @@ pub fn load_const_uint(
     }
 }
 
+/// A reference to the symbol a weakly linked static names. Only its address is used, and the address is null
+/// when nothing defines the symbol, so the reference needs no signature: the exporter declares it weak.
 fn get_fn_from_static_name(name: &str, ctx: &mut MethodCompileCtx<'_, '_>) -> Interned<MethodRef> {
-    let int8_ptr = ctx.nptr(Type::Int(Int::I8));
-    let int64_ptr = ctx.nptr(Type::Int(Int::I64));
-    let void_ptr = ctx.nptr(Type::Void);
-    let int8_ptr_ptr = ctx.nptr(int8_ptr);
-    let mref = match name {
-        "statx" => MethodRef::new(
-            *ctx.main_module(),
-            ctx.alloc_string("statx"),
-            ctx.sig(
-                [
-                    Type::Int(Int::I32),
-                    int8_ptr,
-                    Type::Int(Int::I32),
-                    Type::Int(Int::U32),
-                    void_ptr,
-                ],
-                Type::Int(Int::I32),
-            ),
-            MethodKind::Static,
-            vec![].into(),
-        ),
-        "getrandom" => MethodRef::new(
-            *ctx.main_module(),
-            ctx.alloc_string("getrandom"),
-            ctx.sig(
-                [int8_ptr, Type::Int(Int::USize), Type::Int(Int::U32)],
-                Type::Int(Int::USize),
-            ),
-            MethodKind::Static,
-            vec![].into(),
-        ),
-        "posix_spawn" => MethodRef::new(
-            *ctx.main_module(),
-            ctx.alloc_string("posix_spawn"),
-            ctx.sig(
-                [int8_ptr, int8_ptr, int8_ptr, int8_ptr, int8_ptr, int8_ptr],
-                Type::Int(Int::I32),
-            ),
-            MethodKind::Static,
-            vec![].into(),
-        ),
-        "posix_spawn_file_actions_addchdir_np" => MethodRef::new(
-            *ctx.main_module(),
-            ctx.alloc_string("posix_spawn_file_actions_addchdir_np"),
-            ctx.sig([int8_ptr, int8_ptr], Type::Int(Int::I32)),
-            MethodKind::Static,
-            vec![].into(),
-        ),
-        "__dso_handle" => MethodRef::new(
-            *ctx.main_module(),
-            ctx.alloc_string("__dso_handle"),
-            ctx.sig([], Type::Void),
-            MethodKind::Static,
-            vec![].into(),
-        ),
-        "__cxa_thread_atexit_impl" => {
-            let fn_ptr_sig = Type::FnPtr(ctx.sig([void_ptr], Type::Void));
-            MethodRef::new(
-                *ctx.main_module(),
-                ctx.alloc_string("__cxa_thread_atexit_impl"),
-                ctx.sig([fn_ptr_sig, void_ptr, void_ptr], Type::Int(Int::I32)),
-                MethodKind::Static,
-                vec![].into(),
-            )
-        }
-        "copy_file_range" => {
-            let i64_ptr = ctx.nptr(Type::Int(Int::I64));
-            MethodRef::new(
-                *ctx.main_module(),
-                ctx.alloc_string("copy_file_range"),
-                ctx.sig(
-                    [
-                        Type::Int(Int::I32),
-                        int64_ptr,
-                        Type::Int(Int::I32),
-                        i64_ptr,
-                        Type::Int(Int::ISize),
-                        Type::Int(Int::U32),
-                    ],
-                    Type::Int(Int::ISize),
-                ),
-                MethodKind::Static,
-                vec![].into(),
-            )
-        }
-        "pidfd_spawnp" => {
-            let i32_ptr = ctx.nptr(Type::Int(Int::I32));
-            let i8_ptr = ctx.nptr(Type::Int(Int::I8));
-            MethodRef::new(
-                *ctx.main_module(),
-                ctx.alloc_string("pidfd_spawnp"),
-                ctx.sig(
-                    [
-                        i32_ptr,
-                        i8_ptr,
-                        void_ptr,
-                        void_ptr,
-                        int8_ptr_ptr,
-                        int8_ptr_ptr,
-                    ],
-                    Type::Int(Int::I32),
-                ),
-                MethodKind::Static,
-                vec![].into(),
-            )
-        }
-        "pidfd_getpid" => MethodRef::new(
-            *ctx.main_module(),
-            ctx.alloc_string("pidfd_getpid"),
-            ctx.sig([Type::Int(Int::I32)], Type::Int(Int::I32)),
-            MethodKind::Static,
-            vec![].into(),
-        ),
-        _ => {
-            todo!("Unsuported function refered to using a weak static. Function name is {name:?}.")
-        }
-    };
+    let mref = MethodRef::new(
+        *ctx.main_module(),
+        ctx.alloc_string(format!("{}{name}", cilly::WEAK_SYMBOL_PREFIX)),
+        ctx.sig([], Type::Void),
+        MethodKind::Static,
+        vec![].into(),
+    );
     ctx.alloc_methodref(mref)
 }
 pub fn get_vtable<'tcx>(

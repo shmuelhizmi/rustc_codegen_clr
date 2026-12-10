@@ -215,6 +215,12 @@ fn unsize_metadata<'tcx>(
     };
 
     match (&src_ty.ty.kind(), &dst_ty.ty.kind()) {
+        // A pattern type coerces as its base does.
+        (&TyKind::Pat(src_base, _), &TyKind::Pat(dst_base, _)) => {
+            let src_base = fx.layout_of(*src_base);
+            let dst_base = fx.layout_of(*dst_base);
+            unsize_metadata(fx, src_cil, src_base, dst_base)
+        }
         (&TyKind::Ref(..), &TyKind::Ref(..) | &TyKind::RawPtr(..))
         | (&TyKind::RawPtr(..), &TyKind::RawPtr(..)) => coerce_ptr(),
         (&TyKind::Adt(def_a, subst_a), &TyKind::Adt(def_b, subst_b)) => {
@@ -247,6 +253,11 @@ fn unsize_ptr_metadata<'tcx>(
     old_info: Option<V1Node>,
 ) -> V1Node {
     match (&src_layout.ty.kind(), &dst_layout.ty.kind()) {
+        (&TyKind::Pat(src_base, _), &TyKind::Pat(dst_base, _)) => {
+            let src_base = fx.layout_of(*src_base);
+            let dst_base = fx.layout_of(*dst_base);
+            unsize_ptr_metadata(fx, src_base, dst_base, old_info)
+        }
         (&TyKind::Ref(_, a, _), &TyKind::Ref(_, b, _) | &TyKind::RawPtr(b, _))
         | (&TyKind::RawPtr(a, _), &TyKind::RawPtr(b, _)) => unsized_info(fx, *a, *b, old_info),
         (&TyKind::Adt(def_a, _), &TyKind::Adt(def_b, _)) => {

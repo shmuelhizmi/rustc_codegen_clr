@@ -5,6 +5,8 @@ use super::Type;
 pub struct FnSig {
     inputs: Box<[Type]>,
     output: Type,
+    /// A C-variadic function: `inputs` are its fixed parameters and a call may pass more arguments.
+    variadic: bool,
 }
 
 impl FnSig {
@@ -13,7 +15,16 @@ impl FnSig {
         Self {
             inputs: input.into(),
             output,
+            variadic: false,
         }
+    }
+    /// Whether a call may pass more arguments than `inputs`.
+    #[must_use]
+    pub fn is_variadic(&self) -> bool {
+        self.variadic
+    }
+    pub fn set_variadic(&mut self, variadic: bool) {
+        self.variadic = variadic;
     }
 
     #[must_use]

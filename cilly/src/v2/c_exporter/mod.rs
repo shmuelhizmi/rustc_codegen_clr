@@ -1112,43 +1112,38 @@ impl CExporter {
             MethodImpl::Extern {
                 lib,
                 preserve_errno,
-            } => match mname.as_str() {
-                "printf"
-                | "puts"
-                | "memcmp"
-                | "memcpy"
-                | "strlen"
-                | "rename"
-                | "realpath"
-                | "unsetenv"
-                | "setenv"
-                | "getenv"
-                | "syscall"
-                | "fcntl"
-                | "execvp"
-                | "pthread_create_wrapper"
-                | "pthread_getattr_np"
-                | "ioctl"
-                | "pthread_attr_destroy"
-                | "pthread_attr_init"
-                | "pthread_attr_getstack"
-                | "sched_getaffinity"
-                | "sigemptyset"
-                | "sigaction"
-                | "sigaltstack"
-                | "poll" => return Ok(()),
-                _ => {
-                    let inputs = def
-                        .ref_to()
-                        .stack_inputs(asm)
-                        .iter()
-                        .map(|i| nonvoid_c_type(*i, asm))
-                        .intersperse(",".into())
-                        .collect::<String>();
-                    writeln!(method_decls, "{output} {method_name}({inputs});")?;
+            } => {
+                if is_header_declared(&mname) {
                     return Ok(());
                 }
-            },
+                let inputs = def
+                    .ref_to()
+                    .stack_inputs(asm)
+                    .iter()
+                    .map(|i| nonvoid_c_type(*i, asm))
+                    .intersperse(",".into())
+                    .collect::<String>();
+                // A weak reference: its address is null when nothing defines the symbol.
+                if let Some(symbol) = asm[def.name()].strip_prefix(crate::WEAK_SYMBOL_PREFIX) {
+                    writeln!(
+                        method_decls,
+                        "void {method_name}(void) __asm__(\"{symbol}\") __attribute__((weak));"
+                    )?;
+                    return Ok(());
+                }
+                let inputs = if asm[def.sig()].is_variadic() {
+                    format!("{inputs},...")
+                } else {
+                    inputs
+                };
+                // The symbol is the function's own; only the C name is prefixed.
+                let symbol = &asm[def.name()];
+                writeln!(
+                    method_decls,
+                    "{output} {method_name}({inputs}) __asm__(\"{symbol}\");"
+                )?;
+                return Ok(());
+            }
             MethodImpl::Missing => {
                 let inputs = def
                     .ref_to()
@@ -1218,7 +1213,7 @@ impl CExporter {
             }
             while let Some(root_idx) = root_iter.next() {
                 if let Err(err) = asm[*root_idx].clone().typecheck(sig, &locals, asm) {
-                    eprintln!("Typecheck error:{err:?}");
+                    eprintln!("Typecheck error in {method_name}:{err:?}");
                     writeln!(method_defs, "fprintf(stderr,\"Attempted to execute a statement which failed to compile.\" {err:?}); abort();",err = format!("{err:?}"))?;
                     continue;
                 }
@@ -1246,7 +1241,7 @@ impl CExporter {
                         writeln!(method_defs, "{root}")?
                     }
                     Err(err) => {
-                        eprintln!("Typecheck error:{err:?}");
+                        eprintln!("Typecheck error in {method_name}:{err:?}");
                         writeln!(method_defs, "fprintf(stderr,\"Attempted to execute a statement which failed to compile.\" {err:?}); abort();",err = format!("{err:?}"))?
                     }
                 }
@@ -1258,7 +1253,7 @@ impl CExporter {
                     writeln!(method_defs, "h{owner_id}_{}:", block.block_id())?;
                     for root in block.roots() {
                         if let Err(err) = asm[*root].clone().typecheck(sig, &locals, asm) {
-                            eprintln!("Typecheck error:{err:?}");
+                            eprintln!("Typecheck error in {method_name}:{err:?}");
                             writeln!(method_defs, "fprintf(stderr,\"Attempted to execute a statement which failed to compile.\" {err:?}); abort();",err = format!("{err:?}"))?;
                             continue;
                         }
@@ -1286,7 +1281,7 @@ impl CExporter {
                                 writeln!(method_defs, "{root}")?
                             }
                             Err(err) => {
-                                eprintln!("Typecheck error:{err:?}");
+                                eprintln!("Typecheck error in {method_name}:{err:?}");
                                 writeln!(method_defs, "fprintf(stderr,\"Attempted to execute a statement which failed to compile.\" {err:?}); abort();",err = format!("{err:?}"))?
                             }
                         }
@@ -1465,6 +1460,7 @@ impl CExporter {
         extrn: bool,
     ) -> std::io::Result<()> {
         let mut asm = asm.clone();
+        set_declared_externs(&asm);
 
         let mut method_defs = Vec::new();
         let mut method_decls = Vec::new();

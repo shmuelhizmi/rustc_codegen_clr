@@ -297,6 +297,8 @@ pub fn get_type<'tcx>(ty: Ty<'tcx>, ctx: &mut MethodCompileCtx<'tcx, '_>) -> Typ
             let cref = fixed_array(ctx, element, length as u64, arr_size, arr_align);
             Type::ClassRef(cref)
         }
+        // A pattern type holds what its base holds: the pattern only narrows the values.
+        TyKind::Pat(base, _) => get_type(*base, ctx),
         TyKind::Alias(_, _) => panic!("Attempted to get the .NET type of an unmorphized type"),
         TyKind::Coroutine(defid, coroutine_args) => {
             let coroutine_args = coroutine_args.as_coroutine();

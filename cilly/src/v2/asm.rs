@@ -38,6 +38,12 @@ pub struct Assembly {
     /// A number only this crate's assembly has (0 for the assembly a link builds). The names of statics made
     /// from this assembly's own index numbers carry it, because those numbers repeat from crate to crate.
     crate_salt: u64,
+    /// The types of the temporaries the method being lowered has asked for and its lowering has not yet taken.
+    #[serde(skip)]
+    temps: Vec<Interned<Type>>,
+    /// The local index the first of `temps` gets.
+    #[serde(skip)]
+    temp_base: u32,
 }
 impl Index<Interned<IString>> for Assembly {
     type Output = str;
@@ -499,6 +505,23 @@ impl Assembly {
     #[must_use]
     pub fn crate_salt(&self) -> u64 {
         self.crate_salt
+    }
+    /// Starts the lowering of a method whose own locals number `locals`: its temporaries follow them.
+    pub fn begin_temps(&mut self, locals: usize) {
+        self.temps.clear();
+        self.temp_base = u32::try_from(locals).expect("more than 2^32 locals");
+    }
+    /// A new local of the method being lowered, for a value an expression must have the address of.
+    pub fn temp_local(&mut self, tpe: Type) -> u32 {
+        let tpe = self.alloc_type(tpe);
+        self.temps.push(tpe);
+        self.temp_base + u32::try_from(self.temps.len()).unwrap() - 1
+    }
+    /// The temporaries asked for since the last call, in local order: the lowering appends them to its locals.
+    pub fn take_temps(&mut self) -> Vec<Interned<Type>> {
+        let temps = std::mem::take(&mut self.temps);
+        self.temp_base += u32::try_from(temps.len()).unwrap();
+        temps
     }
     pub fn annon_const(
         &mut self,
@@ -1107,6 +1130,23 @@ impl Assembly {
                 continue;
             }
 
+            // A weak reference to a symbol is a declaration alone.
+            if self[mref.name()].starts_with(crate::WEAK_SYMBOL_PREFIX) {
+                let method_def = MethodDef::new(
+                    Access::Public,
+                    ClassDefIdx(mref.class()),
+                    mref.name(),
+                    mref.sig(),
+                    mref.kind(),
+                    MethodImpl::Extern {
+                        lib: self.alloc_string("c"),
+                        preserve_errno: false,
+                    },
+                    vec![],
+                );
+                self.new_method(method_def);
+                continue;
+            }
             // Check if this method is in the extern list
             if let Some(lib) = externs.get(&mref.name()) {
                 let arg_names = (0..(self[mref.sig()].inputs().len()))
@@ -1143,6 +1183,13 @@ impl Assembly {
             {
                 let alloc = MethodRef::aligned_alloc(self);
                 MethodImpl::wrapper(self.alloc_methodref(alloc), &mref, self)
+            } else if is_foreign_symbol(&self[mref.name()]) && mref.class() == *self.main_module() {
+                // Nothing defines it and its name is a C name: a foreign function, which the native link
+                // resolves.
+                MethodImpl::Extern {
+                    lib: self.alloc_string("c"),
+                    preserve_errno: preserve_errno.contains(&mref.name()),
+                }
             } else {
                 MethodImpl::Missing
             };
@@ -1903,3 +1950,13 @@ fn link() {
     asm.export("/tmp/link_test.exe", ILExporter::new(*ILASM_FLAVOUR, false));
 }
 config! {LINKER_RECOVER,bool,false}
+
+/// Whether an undefined function of this name is a foreign one: a C identifier that is no mangled Rust name.
+fn is_foreign_symbol(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && rustc_demangle::try_demangle(name).is_err()
+}

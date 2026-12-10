@@ -84,13 +84,56 @@ fn body_field<'a>(
                     }
                 }
                 (true, true) => {
-                    assert_eq!(field_index, 0, "Can't handle DST with more than 1 field.");
-                    let field_type = ctx.type_from_cache(Ty::new_ptr(
+                    let offset = FieldOffsetIterator::fields(ctx.layout_of(curr_type).layout.0.0.clone())
+                        .nth(field_index as usize)
+                        .expect("Field index not in field offset iterator");
+                    let field_fat = ctx.type_from_cache(Ty::new_ptr(
                         ctx.tcx(),
                         field_type,
                         rustc_middle::ty::Mutability::Mut,
                     ));
-                    (field_ty.into(), ctx.cast_ptr(parrent_node, field_type))
+                    if offset == 0 {
+                        // The field starts where its owner does, so the owner's fat pointer is the field's.
+                        return (field_ty.into(), ctx.cast_ptr(parrent_node, field_fat));
+                    }
+                    // The field has a fat pointer of its own: the owner's metadata and an address past the
+                    // owner's. It is kept in a temporary, because the body of an unsized place is the address
+                    // of its fat pointer.
+                    let owner_fat = ctx
+                        .type_from_cache(Ty::new_ptr(
+                            ctx.tcx(),
+                            curr_type,
+                            rustc_middle::ty::Mutability::Mut,
+                        ))
+                        .as_class_ref()
+                        .unwrap();
+                    let void_ptr = ctx.nptr(Type::Void);
+                    let data_desc =
+                        FieldDesc::new(owner_fat, ctx.alloc_string(cilly::DATA_PTR), void_ptr);
+                    let meta_desc = FieldDesc::new(
+                        owner_fat,
+                        ctx.alloc_string(cilly::METADATA),
+                        Type::Int(Int::USize),
+                    );
+                    let data = ctx.ld_field(parrent_node, data_desc);
+                    let meta = ctx.ld_field(parrent_node, meta_desc);
+                    let data = ctx.biop(data, Const::USize(u64::from(offset)), BinOp::Add);
+                    let temp = ctx.temp_local(field_fat);
+                    let temp = ctx.alloc_node(CILNode::LdLocA(temp));
+                    let fat_ptr = ctx.nptr(field_fat);
+                    let sig = ctx.sig([fat_ptr, void_ptr, Type::Int(Int::USize)], fat_ptr);
+                    let main = ctx.main_module();
+                    let store = ctx.new_methodref(
+                        *main,
+                        "store_fat_ptr",
+                        sig,
+                        cilly::cilnode::MethodKind::Static,
+                        vec![],
+                    );
+                    (
+                        field_ty.into(),
+                        ctx.call(store, &[temp, data, meta], cilly::cilnode::IsPure::NOT),
+                    )
                 }
             }
         }
