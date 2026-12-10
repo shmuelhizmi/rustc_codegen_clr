@@ -158,11 +158,14 @@ pub fn add_allocation(
     }
     // Alloc ids are *not* unique across all crates. Adding the hash here ensures we don't overwrite allocations during linking
     // TODO:consider using something better here / making the hashes stable.
+    // The hash covers the bytes but not what the allocation's pointers point to (two `&str`s of one length
+    // have the same bytes), and the type's number is this crate's own, so the name carries the crate's salt too.
     let byte_hash = calculate_hash(&bytes);
     match (align, bytes.len()) {
         _ => {
             let alloc_name = format!(
-                "al_{}_{}_{}_{}",
+                "al_{}_{}_{}_{}_{}",
+                encode(ctx.crate_salt()),
                 encode(alloc_id),
                 encode(byte_hash),
                 encode(tpe.inner().into()),

@@ -186,6 +186,7 @@ impl CodegenBackend for MyBackend {
         let cgus = tcx.collect_and_partition_mono_items(());
 
         let mut asm = Assembly::default();
+        asm.set_crate_salt(tcx.stable_crate_id(rustc_span::def_id::LOCAL_CRATE).as_u64());
         if need_metadata_module {
             use std::io::Write;
             let mut packed_metadata = rustc_metadata::METADATA_HEADER.to_vec();

@@ -35,6 +35,9 @@ pub struct Assembly {
     sections: FxHashMap<String, Vec<u8>>,
     /// A list of all buffers within this assembly.
     pub(crate) const_data: BiMap<Box<[u8]>>,
+    /// A number only this crate's assembly has (0 for the assembly a link builds). The names of statics made
+    /// from this assembly's own index numbers carry it, because those numbers repeat from crate to crate.
+    crate_salt: u64,
 }
 impl Index<Interned<IString>> for Assembly {
     type Output = str;
@@ -488,6 +491,15 @@ impl Assembly {
 
         idx
     }
+    /// Sets the number that keeps this crate's index-named statics apart from every other crate's.
+    pub fn set_crate_salt(&mut self, salt: u64) {
+        self.crate_salt = salt;
+    }
+    /// See [`Self::set_crate_salt`].
+    #[must_use]
+    pub fn crate_salt(&self) -> u64 {
+        self.crate_salt
+    }
     pub fn annon_const(
         &mut self,
         node: impl IntoAsmIndex<Interned<CILNode>>,
@@ -497,8 +509,11 @@ impl Assembly {
 
         let sig = self.sig([], Type::Void);
         let tpe = self[node].clone().typecheck(sig, &[], self).unwrap();
+        // A node's and a type's numbers are this assembly's own, so the name carries the crate's salt: without
+        // it two crates name different constants alike, and the link makes one static of them.
         let name = format!(
-            "n_{}_{}",
+            "n_{}_{}_{}",
+            encode(self.crate_salt),
             encode(node.as_bimap_index().get() as u64),
             encode(self.alloc_type(tpe).as_bimap_index().get() as u64)
         );
