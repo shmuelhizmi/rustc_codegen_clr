@@ -38,6 +38,15 @@ use mem::{copy, raw_eq, write_bytes};
 mod atomic;
 mod tpe;
 mod vtable;
+/// The type of the value an atomic operation works on: what its first operand, a pointer, points to. The value
+/// operand has another type when the value is a pointer (the operand is then a `usize`).
+fn atomic_value_type<'tcx>(ptr: &Operand<'tcx>, ctx: &mut MethodCompileCtx<'tcx, '_>) -> Type {
+    let ptr_ty = ctx.monomorphize(ptr.ty(ctx.body(), ctx.tcx()));
+    let value_ty = ptr_ty
+        .builtin_deref(true)
+        .expect("an atomic operation's first operand is a pointer");
+    ctx.type_from_cache(value_ty)
+}
 fn call_atomic<'tcx>(
     args: &[Spanned<Operand<'tcx>>],
     destination: &Place<'tcx>,
@@ -49,8 +58,7 @@ fn call_atomic<'tcx>(
     // T
     let arg = handle_operand(&args[1].node, ctx);
 
-    let src_type = ctx.monomorphize(args[1].node.ty(ctx.body(), ctx.tcx()));
-    let src_type = ctx.type_from_cache(src_type);
+    let src_type = atomic_value_type(&args[0].node, ctx);
 
     vec![place_set(destination, atomic(dst, arg, src_type, ctx), ctx)]
 }
@@ -240,8 +248,7 @@ pub fn handle_intrinsic<'tcx>(
             let sub_amount = handle_operand(&args[1].node, ctx);
             // we sub by adding a negative number
 
-            let src_type = ctx.monomorphize(args[1].node.ty(ctx.body(), ctx.tcx()));
-            let src_type = ctx.type_from_cache(src_type);
+            let src_type = atomic_value_type(&args[0].node, ctx);
             match src_type {
                 Type::Int(int) => {
                     let add_amount = if int.is_signed() {

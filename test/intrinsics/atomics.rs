@@ -30,7 +30,7 @@ use core::ptr::addr_of_mut;
 fn main() {
     let mut u: u32 = black_box(20);
     let sub_old = unsafe {
-        core::intrinsics::atomic_xsub::<_, { AtomicOrdering::SeqCst }>(addr_of_mut!(u), 10)
+        core::intrinsics::atomic_xsub::<_, _, { AtomicOrdering::SeqCst }>(addr_of_mut!(u), 10_u32)
     };
     unsafe { printf(c"sub_old:%lx\n".as_ptr(), sub_old) };
     test_eq!(sub_old, 20);

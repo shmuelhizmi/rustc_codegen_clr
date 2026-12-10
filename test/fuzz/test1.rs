@@ -14,7 +14,13 @@
     unused_imports
 )]
 include!("../common.rs");
-use core::intrinsics::{ceilf32, ctlz, cttz, floorf32, maxnumf32, minnumf32};
+use core::intrinsics::{ceilf32, ctlz, cttz, floorf32};
+fn maxnumf32(x: f32, y: f32) -> f32 {
+    core::intrinsics::maximum_number_nsz_f32(x, y)
+}
+fn minnumf32(x: f32, y: f32) -> f32 {
+    core::intrinsics::minimum_number_nsz_f32(x, y)
+}
 
 struct CustomStruct {
     field1: i32,

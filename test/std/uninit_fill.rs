@@ -1,6 +1,7 @@
 #![feature(
     maybe_uninit_fill,
     unsized_const_params,
+    adt_const_params,
     core_intrinsics,
     lang_items
 )]
@@ -20,5 +21,5 @@ fn main() {
     let mut dst = [MaybeUninit::new(255); 64];
     let expect = [0; 64];
 
-    assert_eq!(MaybeUninit::fill(&mut dst, 0), &expect);
+    assert_eq!(dst.write_filled(0), &expect);
 }

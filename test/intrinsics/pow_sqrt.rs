@@ -11,16 +11,24 @@ extern crate core;
 
 // use core::intrinsics::sqrtf32;
 // This intrinsic is already imported in common.rs.
-use core::intrinsics::exp2f32;
-use core::intrinsics::exp2f64;
+unsafe fn exp2f32(x: f32) -> f32 {
+    core::intrinsics::exp2(x)
+}
+unsafe fn exp2f64(x: f64) -> f64 {
+    core::intrinsics::exp2(x)
+}
 use core::intrinsics::powf32;
 use core::intrinsics::powf64;
 use core::intrinsics::powif32;
 use core::intrinsics::powif64;
 use core::intrinsics::sqrtf64;
 
-use core::intrinsics::fabsf32;
-use core::intrinsics::fabsf64;
+unsafe fn fabsf32(x: f32) -> f32 {
+    core::intrinsics::fabs(x)
+}
+unsafe fn fabsf64(x: f64) -> f64 {
+    core::intrinsics::fabs(x)
+}
 
 fn main() {
     let positive = 4.0_f32;

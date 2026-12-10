@@ -9,13 +9,25 @@
 include!("../common.rs");
 extern crate core;
 
-use core::intrinsics::cosf32;
-use core::intrinsics::cosf64;
-use core::intrinsics::sinf32;
-use core::intrinsics::sinf64;
+unsafe fn cosf32(x: f32) -> f32 {
+    core::intrinsics::cos(x)
+}
+unsafe fn cosf64(x: f64) -> f64 {
+    core::intrinsics::cos(x)
+}
+unsafe fn sinf32(x: f32) -> f32 {
+    core::intrinsics::sin(x)
+}
+unsafe fn sinf64(x: f64) -> f64 {
+    core::intrinsics::sin(x)
+}
 
-use core::intrinsics::fabsf32;
-use core::intrinsics::fabsf64;
+unsafe fn fabsf32(x: f32) -> f32 {
+    core::intrinsics::fabs(x)
+}
+unsafe fn fabsf64(x: f64) -> f64 {
+    core::intrinsics::fabs(x)
+}
 
 fn main() {
     let x = 2.0 * core::f32::consts::PI;
