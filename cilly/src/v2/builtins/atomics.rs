@@ -10,6 +10,7 @@ use super::{
     super::Assembly,
     math::{int_max, int_min},
 };
+crate::config!(C_MODE, bool, false);
 /// Emulates operations on bytes using operations on int32s. Enidianess dependent, can cause segfuaults when used on a page boundary.
 /// TODO: remove when .NET 9 is out.
 pub fn emulate_uint8_cmp_xchng(asm: &mut Assembly, patcher: &mut MissingMethodPatcher) {
@@ -84,7 +85,9 @@ pub fn compare_exchange(
 ) -> Interned<CILNode> {
     match int.size().unwrap_or(8) {
         // u16 is buggy :(. TODO: fix it.
-        1 | 2 => {
+        // C has a compare-exchange of every width (`RCL_INTERLOCKED` in c_header.h), so only .NET emulates the
+        // 1 and 2 byte ones on a 4 byte one, which reads and writes past the object.
+        1 | 2 if !*C_MODE => {
             let compare_exchange = asm.alloc_string(format!(
                 "atomic_cmpxchng{}_i32",
                 int.size().unwrap_or(8) * 8
@@ -124,7 +127,7 @@ pub fn compare_exchange(
                 extend: crate::cilnode::ExtendKind::ZeroExtend,
             })
         }
-        4..=8 => {
+        1..=8 => {
             let compare_exchange = asm.alloc_string("CompareExchange");
 
             let tpe = Type::Int(int);

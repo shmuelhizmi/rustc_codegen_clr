@@ -36,6 +36,8 @@ pub fn xchg<'tcx>(
         vec![].into(),
     );
     match src_type {
+        // C has an exchange for every integer width (`RCL_INTERLOCKED` in c_header.h).
+        Type::Int(Int::U8 | Int::I8 | Int::U16 | Int::I16) if *crate::config::C_MODE => (),
         Type::Int(Int::U8) => {
             return place_set(
                 destination,
@@ -133,7 +135,8 @@ pub fn cxchg<'tcx>(
             .cast_ptr(src_type)
         }
         // TODO: this is a bug, on purpose. The 1 byte compare exchange is not supported untill .NET 9. Remove after November, when .NET 9 Releases.
-        Type::Int(Int::U8) => comparand.clone(),
+        // C has a compare-exchange for every integer width, so only .NET takes this arm.
+        Type::Int(Int::U8) if !*crate::config::C_MODE => comparand.clone(),
         _ => {
             let src_ref = ctx.nref(src_type);
             let call_site = MethodRef::new(
@@ -159,4 +162,58 @@ pub fn cxchg<'tcx>(
         val_desc,
         flag_desc,
     )
+}
+/// An atomic store of an integer or a pointer as an exchange whose result is dropped. `None` for any other
+/// type, which the caller stores plainly.
+pub fn store_by_exchange<'tcx>(
+    addr: V1Node,
+    val: V1Node,
+    stored: rustc_middle::ty::Ty<'tcx>,
+    ctx: &mut MethodCompileCtx<'tcx, '_>,
+) -> Option<V1Root> {
+    let interlocked = ClassRef::interlocked(ctx);
+    let stored = ctx.type_from_cache(stored);
+    let exchanged = match stored {
+        Type::Ptr(_) => {
+            let usize_ref = ctx.nref(Type::Int(Int::USize));
+            let call_site = MethodRef::new(
+                interlocked,
+                ctx.alloc_string("Exchange"),
+                ctx.sig([usize_ref, Type::Int(Int::USize)], Type::Int(Int::USize)),
+                MethodKind::Static,
+                vec![].into(),
+            );
+            call!(
+                ctx.alloc_methodref(call_site),
+                [
+                    Box::new(addr).cast_ptr(ctx.nref(Type::Int(Int::USize))),
+                    conv_usize!(val),
+                ]
+            )
+        }
+        Type::Int(
+            Int::U8
+            | Int::I8
+            | Int::U16
+            | Int::I16
+            | Int::U32
+            | Int::I32
+            | Int::U64
+            | Int::I64
+            | Int::USize
+            | Int::ISize,
+        ) => {
+            let stored_ref = ctx.nref(stored);
+            let call_site = MethodRef::new(
+                interlocked,
+                ctx.alloc_string("Exchange"),
+                ctx.sig([stored_ref, stored], stored),
+                MethodKind::Static,
+                vec![].into(),
+            );
+            call!(ctx.alloc_methodref(call_site), [addr, val])
+        }
+        _ => return None,
+    };
+    Some(V1Root::Pop { tree: exchanged })
 }

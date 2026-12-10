@@ -49,6 +49,27 @@ impl CExporter {
     pub fn is_tcc() -> bool {
         Self::c_compiler().contains("tcc")
     }
+    /// Whether the C compiler compiles `_Thread_local` itself, found by compiling one line with it, once.
+    /// tcc does since 2026; an older tcc falls back to the shared `.tbss` copy in `c_header.h`.
+    pub fn native_tls() -> bool {
+        static NATIVE_TLS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+            let source = std::env::temp_dir().join(format!("rcl_tls_probe_{}.c", std::process::id()));
+            let object = source.with_extension("o");
+            let probe = "_Thread_local int probe;\nint read_probe(void) { return probe; }\n";
+            let compiled = std::fs::write(&source, probe).is_ok()
+                && std::process::Command::new(CExporter::c_compiler())
+                    .arg("-c")
+                    .arg(&source)
+                    .arg("-o")
+                    .arg(&object)
+                    .output()
+                    .is_ok_and(|out| out.status.success());
+            let _ = std::fs::remove_file(&source);
+            let _ = std::fs::remove_file(&object);
+            compiled
+        });
+        *NATIVE_TLS
+    }
     pub fn set_metadata(&mut self, metadata: impl Into<Vec<u8>>) {
         self.metadata = metadata.into();
     }
@@ -1522,7 +1543,13 @@ impl CExporter {
         if !*NO_DEBUG {
             cmd.arg("-g");
         }
-        if *UB_CHECKS && *PARTS == 1 {
+        if Self::is_tcc() {
+            // tcc has no sanitizers and no optimisation levels; it needs to be told its thread-locals are real.
+            cmd.arg("-pthread");
+            if Self::native_tls() {
+                cmd.arg("-DRCL_NATIVE_TLS");
+            }
+        } else if *UB_CHECKS && *PARTS == 1 {
             cmd.args([
                 "-fsanitize=undefined,alignment",
                 "-fno-sanitize=leak",

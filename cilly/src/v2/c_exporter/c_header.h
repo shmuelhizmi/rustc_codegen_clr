@@ -134,7 +134,10 @@ static inline __uint128_t __builtin_bswap128(__uint128_t val){
 __uint128_t __builtin_bswap128(__uint128_t val);
 #endif
 #endif
-#if defined(__TINYC__) || defined(__COMPCERT__) || defined(__LCC__)
+/* A compiler with no thread-local storage gets one copy shared by every thread, which is only right for a
+   single-threaded program. tcc has real thread-local storage since 2026: the exporter probes the compiler and
+   defines RCL_NATIVE_TLS when `_Thread_local` compiles. */
+#if (defined(__TINYC__) && !defined(RCL_NATIVE_TLS)) || defined(__COMPCERT__) || defined(__LCC__)
 #define _Thread_local __attribute__((section(".tbss")))
 #elif defined(_MSC_VER)
 #define _Thread_local __declspec(thread)
@@ -163,32 +166,7 @@ __uint128_t __builtin_bswap128(__uint128_t val);
 #endif
 
 #ifdef __clang__
-#define __atomic_compare_exchange_4 __atomic_compare_exchange_n
-#define __atomic_compare_exchange_8 __atomic_compare_exchange_n
 #define _Float128 long double
-#elif (defined(__SDCC) || defined(__LCC__))
-// WARNING! Assumes a single-threaded, no-interrupt eviroment!
-bool __atomic_compare_exchange_4(uint32_t *ptr, uint32_t *expected, uint32_t desired, bool weak, int success_memorder, int failure_memorder){
-    if(*ptr == *expected){
-        *ptr = desired;
-        return true;
-    }
-    return false;
-}
-bool __atomic_compare_exchange_8(uint64_t *ptr, uint64_t *expected, uint64_t desired, bool weak, int success_memorder, int failure_memorder){
-    if(*ptr == *expected){
-        *ptr = desired;
-        return true;
-    }
-    return false;
-}
-bool __atomic_compare_exchange_n(uintptr_t *ptr, uintptr_t *expected, uintptr_t desired, bool weak, int success_memorder, int failure_memorder){
-    if(*ptr == *expected){
-        *ptr = desired;
-        return true;
-    }
-    return false;
-}
 #endif
 
 #ifdef FLT16_MIN
@@ -519,11 +497,6 @@ static inline double System_Double_CopySignf64f64f64(double mag, double sign)
 }
 #endif
 BUILTIN_UNSUPORTED(System_MathF_Truncatef32f32,float,(float val))
-#ifdef __TINYC__
-BUILTIN_UNSUPORTED(__atomic_compare_exchange_4,uint32_t,(uint32_t *ptr, uint32_t *expected, uint32_t desired, bool weak, int success_memorder, int failure_memorder))
-BUILTIN_UNSUPORTED(__atomic_compare_exchange_8,uint64_t,(uint64_t *ptr, uint64_t *expected, uint64_t desired, bool weak, int success_memorder, int failure_memorder))
-BUILTIN_UNSUPORTED(__atomic_compare_exchange_n,uintptr_t,(uintptr_t *ptr, uintptr_t *expected, uintptr_t desired, bool weak, int success_memorder, int failure_memorder))
-#endif
 double fabsf64(double val);
 #define System_Single_Cosf32f32(x) ((float)cos(x))
 #define System_Double_Cosf64f64 cos
@@ -627,75 +600,55 @@ static inline float System_Double_Logf64f64(float input){
 #define System_Math_Truncatef64f64(input) trunc(input)
 #define System_Double_Truncatef64f64(input) trunc(input)
 #define System_Single_Truncatef32f32(input) (float)trunc((double)input)
-static inline uint32_t System_Threading_Interlocked_CompareExchangeru32u32u32u32(uint32_t *addr, uint32_t value, uint32_t comparand)
-{
-    uint32_t res = 0;
-    if (__atomic_compare_exchange_4(addr, &comparand, value, true, 5, 5))
-    {
-        return comparand;
-    }
-    else
-    {
-        /* On failure, value is written to comparand. */
-        return comparand;
-    }
-}
-static inline int32_t System_Threading_Interlocked_CompareExchangeri32i32i32i32(int32_t* addr, int32_t value, int32_t comparand){
-    return System_Threading_Interlocked_CompareExchangeru32u32u32u32((uint32_t *) addr, value, comparand);
-}
-static inline uint64_t System_Threading_Interlocked_CompareExchangeru64u64u64u64(uint64_t *addr, uint64_t value, uint64_t comparand)
-{
-    uint64_t res = 0;
-    if (__atomic_compare_exchange_8(addr, &comparand, value, true, 5, 5))
-    {
-        return comparand;
-    }
-    else
-    {
-        /* On failure, value is written to comparand. */
-        return comparand;
-    }
-}
-static inline uintptr_t System_Threading_Interlocked_CompareExchangerusizeusizeusizeusize(uintptr_t *addr, uintptr_t value, uintptr_t comparand)
-{
-    uintptr_t res = 0;
-    if (__atomic_compare_exchange_n(addr, &comparand, value, true, 5, 5))
-    {
-        return comparand;
-    }
-    else
-    {
-        /* On failure, value is written to comparand. */
-        return comparand;
-    }
-}
-static inline intptr_t System_Threading_Interlocked_CompareExchangerisizeisizeisizeisize(intptr_t *addr, intptr_t value, intptr_t comparand)
-{
-    intptr_t res = 0;
-    if (__atomic_compare_exchange_n(addr, &comparand, value, true, 5, 5))
-    {
-        return comparand;
-    }
-    else
-    {
-        /* On failure, value is written to comparand. */
-        return comparand;
-    }
-}
+/* Atomics: Interlocked.CompareExchange and Interlocked.Exchange for every integer width.
+   gcc, clang and tcc all have the generic __atomic_compare_exchange and __atomic_exchange builtins for objects of
+   1, 2, 4 and 8 bytes. Every operation is sequentially consistent (order 5), which is right for any ordering asked.
+   CompareExchange returns the value seen: the comparand when it exchanged, the other value when it did not. */
 #if !(defined(__SDCC) || defined(__LCC__))
-static inline uint32_t System_Threading_Interlocked_Exchangeru32u32u32(uint32_t *addr, uint32_t val)
-{
-    uint32_t ret;
-    __atomic_exchange(addr, &val, &ret, 5);
-    return ret;
+#define RCL_INTERLOCKED(TYPE, NAME) \
+static inline TYPE System_Threading_Interlocked_CompareExchanger##NAME##NAME##NAME##NAME(TYPE *addr, TYPE value, TYPE comparand) \
+{ \
+    __atomic_compare_exchange(addr, &comparand, &value, 0, 5, 5); \
+    return comparand; \
+} \
+static inline TYPE System_Threading_Interlocked_Exchanger##NAME##NAME##NAME(TYPE *addr, TYPE value) \
+{ \
+    TYPE old; \
+    __atomic_exchange(addr, &value, &old, 5); \
+    return old; \
 }
-static inline uintptr_t System_Threading_Interlocked_Exchangerusizeusizeusize(uintptr_t *addr, uintptr_t val)
-{
-    uintptr_t ret;
-    __atomic_exchange(addr, &val, &ret, 5);
-    return ret;
+#else
+/* WARNING! Assumes a single-threaded, no-interrupt eviroment! */
+#define RCL_INTERLOCKED(TYPE, NAME) \
+static inline TYPE System_Threading_Interlocked_CompareExchanger##NAME##NAME##NAME##NAME(TYPE *addr, TYPE value, TYPE comparand) \
+{ \
+    TYPE old = *addr; \
+    if (old == comparand) *addr = value; \
+    return old; \
+} \
+static inline TYPE System_Threading_Interlocked_Exchanger##NAME##NAME##NAME(TYPE *addr, TYPE value) \
+{ \
+    TYPE old = *addr; \
+    *addr = value; \
+    return old; \
 }
 #endif
+RCL_INTERLOCKED(uint8_t, u8)
+RCL_INTERLOCKED(int8_t, i8)
+RCL_INTERLOCKED(uint16_t, u16)
+RCL_INTERLOCKED(int16_t, i16)
+RCL_INTERLOCKED(uint32_t, u32)
+RCL_INTERLOCKED(int32_t, i32)
+RCL_INTERLOCKED(uint64_t, u64)
+RCL_INTERLOCKED(int64_t, i64)
+RCL_INTERLOCKED(uintptr_t, usize)
+RCL_INTERLOCKED(intptr_t, isize)
+/* A full memory barrier: an exchange on the thread's own stack. */
+static inline void System_Threading_Thread_MemoryBarrierv()
+{
+    uintptr_t slot = 0;
+    (void)System_Threading_Interlocked_Exchangerusizeusizeusize(&slot, 1);
+}
 static inline uint32_t System_Threading_Interlocked_Addru32u32u32(uint32_t *addr, uint32_t addend)
 {
     eprintf("Can't System_Threading_Interlocked_Addru32u32u32 yet.\n");
@@ -843,7 +796,6 @@ static inline __int128 System_Int128_Clampi128i128i128i128(__int128 val, __int12
     }
 }
 #define System_Int128_get_MaxValuei128() (-(((__uint128_t)((__int128_t)(-1L))) >> 1) - 1)
-static inline void System_Threading_Thread_MemoryBarrierv() {}
 #ifndef __SDCC
 #ifdef MAIN_FILE
 int argc;
