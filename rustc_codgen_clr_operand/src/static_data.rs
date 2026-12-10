@@ -76,11 +76,12 @@ fn alloc_default_type(alloc_id: u64, ctx: &mut MethodCompileCtx<'_, '_>) -> Type
             todo!()
         }
     };
+    // The bounds are inclusive: an allocation aligned to 8 is held by `u64`s, and only a larger one is not.
     let tpe = match alloc.0.0.align.bytes() {
-        ..1 => Int::U8,
-        ..2 => Int::U16,
-        ..4 => Int::U32,
-        ..8 => Int::U64,
+        ..=1 => Int::U8,
+        ..=2 => Int::U16,
+        ..=4 => Int::U32,
+        ..=8 => Int::U64,
         _ => {
             ctx.tcx().dcx().span_warn(
                 ctx.span(),
@@ -168,16 +169,38 @@ pub fn add_allocation(
                 const_allocation.len()
             );
             let name = ctx.alloc_string(alloc_name.clone());
-            let field_desc = StaticFieldDesc::new(*ctx.main_module(), name, ctx[tpe]);
+            // `tpe` is what the user of the pointer reads through it, which can be smaller than the allocation
+            // (a pointer to the first word of a three-word allocation, for one). The static must hold every
+            // byte the initializer writes, or the write runs over the statics placed after it. So the static
+            // has the asked type only when that type is known to be large enough, and an array as large as
+            // the allocation otherwise.
+            let asked = ctx[tpe];
+            let holds_allocation = ctx
+                .try_sizeof_type(asked)
+                .is_some_and(|size| u64::from(size) >= const_allocation.len() as u64);
+            let stored = if holds_allocation {
+                asked
+            } else {
+                alloc_default_type(alloc_id, ctx)
+            };
+            let field_desc = StaticFieldDesc::new(*ctx.main_module(), name, stored);
+            // The address as the caller asked for it: a pointer to `tpe`.
+            let address = |ctx: &mut MethodCompileCtx<'_, '_>| {
+                let addr = ctx.static_addr(field_desc);
+                if holds_allocation {
+                    addr
+                } else {
+                    ctx.cast_ptr(addr, tpe)
+                }
+            };
             // Currently, all static fields are in one module. Consider spliting them up.
 
             let main_module = ctx.class_mut(main_module_id);
 
             if main_module.has_static_field(name, field_desc.tpe()) {
-                return ctx.static_addr(field_desc).into();
+                return address(ctx);
             }
-            let tpe = ctx[tpe].clone();
-            ctx.add_static(tpe, &*alloc_name, false, main_module_id, None, false);
+            ctx.add_static(stored, &*alloc_name, false, main_module_id, None, false);
 
             let ptr = ctx.static_addr(field_desc);
             let ptr = ctx.cast_ptr(ptr, Int::U8);
@@ -189,7 +212,7 @@ pub fn add_allocation(
             let root = ctx.alloc_root(cilly::CILRoot::call(*initialzer, []));
             ctx.add_cctor(&[root]);
 
-            ctx.static_addr(field_desc)
+            address(ctx)
         }
     }
 }

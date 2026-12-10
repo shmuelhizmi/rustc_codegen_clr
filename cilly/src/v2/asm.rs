@@ -1429,6 +1429,18 @@ impl Assembly {
     pub(crate) fn ptr_size(&self) -> u32 {
         8
     }
+    /// The size of `tpe` in bytes, or `None` when this assembly cannot tell (a class it has no definition or
+    /// no explicit size for, or a platform type with no fixed size).
+    pub fn try_sizeof_type(&self, tpe: Type) -> Option<u32> {
+        match tpe {
+            Type::ClassRef(class_ref_idx) => {
+                let def = self.class_ref_to_def(class_ref_idx)?;
+                self[def].explict_size().map(Into::into)
+            }
+            Type::PlatformGeneric(_, _) | Type::PlatformArray { .. } => None,
+            sized => Some(self.sizeof_type(sized)),
+        }
+    }
     pub(crate) fn sizeof_type(&self, field_tpe: Type) -> u32 {
         match field_tpe {
             Type::Ref(_) | Type::Ptr(_) => self.ptr_size(),
