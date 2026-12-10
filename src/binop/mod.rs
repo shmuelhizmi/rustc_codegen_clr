@@ -33,8 +33,8 @@ pub(crate) fn binop<'tcx>(
 ) -> V1Node {
     let ops_a = handle_operand(operand_a, ctx);
     let ops_b = handle_operand(operand_b, ctx);
-    let ty_a = operand_a.ty(&ctx.body().local_decls, ctx.tcx());
-    let ty_b = operand_b.ty(&ctx.body().local_decls, ctx.tcx());
+    let ty_a = ctx.monomorphize(operand_a.ty(&ctx.body().local_decls, ctx.tcx()));
+    let ty_b = ctx.monomorphize(operand_b.ty(&ctx.body().local_decls, ctx.tcx()));
     match binop {
         BinOp::AddWithOverflow => {
             if ty_a.is_signed() {

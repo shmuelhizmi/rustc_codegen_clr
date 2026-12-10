@@ -234,7 +234,7 @@ pub fn handle_aggregate<'tcx>(
                 )),
             };
             let name = ctx.alloc_string(crate::METADATA);
-            let meta_type = get_type(meta.ty(ctx.body(), ctx.tcx()), ctx);
+            let meta_type = get_type(ctx.monomorphize(meta.ty(ctx.body(), ctx.tcx())), ctx);
             let assign_metadata = V1Root::SetField {
                 addr: Box::new(init_addr),
                 value: Box::new(handle_operand(meta, ctx).transmute_on_stack(

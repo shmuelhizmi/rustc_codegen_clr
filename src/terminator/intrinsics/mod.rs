@@ -155,7 +155,7 @@ pub fn handle_intrinsic<'tcx>(
         "disjoint_bitor" => {
             let lhs = handle_operand(&args[0].node, ctx);
             let rhs = handle_operand(&args[1].node, ctx);
-            let ty = args[0].node.ty(ctx.body(), ctx.tcx());
+            let ty = ctx.monomorphize(args[0].node.ty(ctx.body(), ctx.tcx()));
             vec![place_set(
                 destination,
                 crate::binop::bitop::bit_or_unchecked(ty, ty, ctx, lhs, rhs),

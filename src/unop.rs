@@ -20,7 +20,9 @@ pub fn unop<'tcx>(
     rvalue: &Rvalue<'tcx>,
 ) -> V1Node {
     let parrent_node = handle_operand(operand, ctx);
-    let ty = operand.ty(&ctx.body().local_decls, ctx.tcx());
+    // The operand's type as it is in this instance: in a generic function, or after inlining, it can be a type
+    // parameter or `<Guard as Deref>::Target`, and every arm below asks what kind of type it is.
+    let ty = ctx.monomorphize(operand.ty(&ctx.body().local_decls, ctx.tcx()));
     match unnop {
         UnOp::Neg => match ty.kind() {
             TyKind::Int(IntTy::I128) => {
@@ -75,16 +77,20 @@ pub fn unop<'tcx>(
             _ => V1Node::Not(parrent_node.into()),
         },
         rustc_middle::mir::UnOp::PtrMetadata => {
-            let tpe = get_type(ty, ctx);
-            let class = tpe.as_class_ref().expect("Invalid pointer type");
-
-            // Check what type ty is - dyn, slices and "other" types have different behaviour.
-            match ty
+            // What a pointer carries beside its address is decided by the last field of what it points to,
+            // however deep: a `*const UnsafeCell<[i32]>` carries a length, as a `*const [i32]` does.
+            let pointee = ty
                 .builtin_deref(true)
-                .expect("Non-ptr type in PtrMetadata.")
-                .kind()
-            {
+                .expect("Non-ptr type in PtrMetadata.");
+            let tail = ctx.tcx().struct_tail_for_codegen(
+                pointee,
+                rustc_middle::ty::TypingEnv::fully_monomorphized(),
+            );
+            match tail.kind() {
                 TyKind::Slice(_) | TyKind::Str => {
+                    let class = get_type(ty, ctx)
+                        .as_class_ref()
+                        .expect("Invalid pointer type");
                     let metadata = ctx.alloc_string(crate::METADATA);
                     ld_field!(
                         parrent_node,
@@ -96,8 +102,11 @@ pub fn unop<'tcx>(
                     )
                 }
                 TyKind::Dynamic(..) => {
+                    let class = get_type(ty, ctx)
+                        .as_class_ref()
+                        .expect("Invalid pointer type");
                     let metadata = ctx.alloc_string(crate::METADATA);
-                    let target = get_type(rvalue.ty(ctx.body(), ctx.tcx()), ctx);
+                    let target = get_type(ctx.monomorphize(rvalue.ty(ctx.body(), ctx.tcx())), ctx);
                     ld_field!(
                         parrent_node,
                         ctx.alloc_field(FieldDesc::new(
