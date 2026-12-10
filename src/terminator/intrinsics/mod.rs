@@ -146,10 +146,9 @@ pub fn handle_intrinsic<'tcx>(
                     ctx.tcx(),
                     rustc_middle::ty::TypingEnv::fully_monomorphized(),
                 );
-            let needs_drop = i32::from(needs_drop);
             vec![place_set(
                 destination,
-                V1Node::V2(ctx.alloc_node(needs_drop)),
+                V1Node::V2(ctx.alloc_node(cilly::Const::Bool(needs_drop))),
                 ctx,
             )]
         }
