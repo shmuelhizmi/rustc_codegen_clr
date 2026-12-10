@@ -1123,11 +1123,13 @@ impl CExporter {
                     .map(|i| nonvoid_c_type(*i, asm))
                     .intersperse(",".into())
                     .collect::<String>();
-                // A weak reference: its address is null when nothing defines the symbol.
+                // A weak reference: its address is null when nothing defines the symbol. The attribute is spelled
+                // without its trailing underscores, because the C library defines the usual spelling away for a
+                // compiler it does not know.
                 if let Some(symbol) = asm[def.name()].strip_prefix(crate::WEAK_SYMBOL_PREFIX) {
                     writeln!(
                         method_decls,
-                        "void {method_name}(void) __asm__(\"{symbol}\") __attribute__((weak));"
+                        "void {method_name}(void) __asm__(\"{symbol}\") __attribute((weak));"
                     )?;
                     return Ok(());
                 }
@@ -1654,6 +1656,16 @@ fn call_entry(out: &mut impl Write, asm: &Assembly) -> Result<(), std::io::Error
     Ok(())
 }
 impl CExporter {
+    /// tcc's runtime library, from the directory tcc says it is installed in.
+    fn tcc_runtime() -> Option<std::path::PathBuf> {
+        let dirs = std::process::Command::new(Self::c_compiler())
+            .arg("-print-search-dirs")
+            .output()
+            .ok()?;
+        let dirs = String::from_utf8_lossy(&dirs.stdout);
+        let install = dirs.lines().find_map(|line| line.strip_prefix("install: "))?;
+        Some(Path::new(install.trim()).join("libtcc1.a"))
+    }
     fn export_to_file(
         &mut self,
         c_path: &Path,
@@ -1680,7 +1692,16 @@ impl CExporter {
         }
         cmd.args(env_c_args());
         cmd.arg("-fPIC");
-        cmd.arg(c_path).arg("-o").arg(target);
+        // tcc compiles and a C compiler driver links: tcc's own linker knows neither weak references nor the
+        // unwinder's library, and its objects are not for every linker (mold takes them).
+        let tcc_object = (Self::is_tcc() && !lib).then(|| {
+            let mut object = target.as_os_str().to_owned();
+            object.push(".o");
+            std::path::PathBuf::from(object)
+        });
+        cmd.arg(c_path)
+            .arg("-o")
+            .arg(tcc_object.as_deref().unwrap_or(target));
         if !*NO_DEBUG {
             cmd.arg("-g");
         }
@@ -1707,7 +1728,7 @@ impl CExporter {
         } else {
             cmd.arg("-O0");
         };
-        if lib {
+        if lib || tcc_object.is_some() {
             cmd.arg("-c");
         } else {
             cmd.arg("-lm");
@@ -1719,9 +1740,24 @@ impl CExporter {
         }
         println!("Compiling {c_path:?} with {cmd:?}");
         let phase = std::time::Instant::now();
-        let out = cmd.output().unwrap();
+        let mut out = cmd.output().unwrap();
         crate::utilis::record_timing("compile_c", phase);
         println!("Compiled {c_path:?}");
+        if let Some(object) = tcc_object.as_deref().filter(|_| out.status.success()) {
+            let phase = std::time::Instant::now();
+            cmd = std::process::Command::new(
+                std::env::var("RCL_LINK_CC").unwrap_or_else(|_| "cc".to_owned()),
+            );
+            cmd.arg("-fuse-ld=mold").arg(object).arg("-o").arg(target);
+            cmd.args(["-pthread", "-lm"]);
+            // The functions tcc's code calls for what other compilers do inline.
+            cmd.args(Self::tcc_runtime());
+            cmd.args(&self.dirs);
+            cmd.args(&self.libs);
+            println!("Linking {object:?} with {cmd:?}");
+            out = cmd.output().unwrap();
+            crate::utilis::record_timing("link_c", phase);
+        }
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         if !*LINKER_RECOVER {
