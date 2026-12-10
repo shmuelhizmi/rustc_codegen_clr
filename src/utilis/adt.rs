@@ -39,12 +39,11 @@ impl FieldOffsetIterator {
         match fields {
             FieldsShape::Arbitrary {
                 offsets,
-                memory_index,
+                in_memory_order: _,
             } => {
-                let offsets: Box<[_]> = memory_index
-                    .iter()
-                    .enumerate()
-                    .map(|(index, _mem_idx)| {
+                // In the order the fields are written in the source.
+                let offsets: Box<[_]> = (0..offsets.len())
+                    .map(|index| {
                         u32::try_from(
                             offsets[FieldIdx::from(u32::try_from(index).unwrap())].bytes(),
                         )

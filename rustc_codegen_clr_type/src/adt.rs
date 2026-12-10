@@ -2,7 +2,7 @@ use crate::{GetTypeExt, utilis::simple_tuple};
 use cilly::{Assembly, FieldDesc, Float, Int, Type, bimap::Interned};
 use rustc_abi::{FieldIdx, FieldsShape, Layout, LayoutData, VariantIdx, Variants};
 use rustc_codegen_clr_ctx::MethodCompileCtx;
-use rustc_middle::span_bug;
+use rustc_span::span_bug;
 use rustc_middle::ty::List;
 use rustc_middle::ty::{AdtDef, GenericArg, Ty, TyKind};
 pub fn enum_variant_offsets(_: AdtDef, layout: Layout, vidix: VariantIdx) -> FieldOffsetIterator {
@@ -41,12 +41,11 @@ impl FieldOffsetIterator {
         match fields {
             FieldsShape::Arbitrary {
                 offsets,
-                memory_index,
+                in_memory_order: _,
             } => {
-                let offsets: Box<[_]> = memory_index
-                    .iter()
-                    .enumerate()
-                    .map(|(index, _mem_idx)| {
+                // In the order the fields are written in the source.
+                let offsets: Box<[_]> = (0..offsets.len())
+                    .map(|index| {
                         u32::try_from(
                             offsets[FieldIdx::from_u32(u32::try_from(index).unwrap())].bytes(),
                         )

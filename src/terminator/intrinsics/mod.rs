@@ -1038,7 +1038,7 @@ pub fn handle_intrinsic<'tcx>(
         _ => intrinsic_slow(fn_name, args, destination, ctx, call_instance, span),
     }
 }
-use rustc_middle::span_bug;
+use rustc_span::span_bug;
 fn intrinsic_slow<'tcx>(
     fn_name: &str,
     args: &[Spanned<Operand<'tcx>>],

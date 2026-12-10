@@ -190,7 +190,7 @@ pub fn monomorphize<'tcx, T: TypeFoldable<TyCtxt<'tcx>> + Clone>(
     instance.instantiate_mir_and_normalize_erasing_regions(
         ctx,
         rustc_middle::ty::TypingEnv::fully_monomorphized(),
-        EarlyBinder::bind(ty),
+        EarlyBinder::bind(ctx, ty),
     )
 }
 /// Converts a generic argument to a string, and panics if it could not.

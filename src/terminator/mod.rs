@@ -229,7 +229,7 @@ pub fn handle_terminator<'tcx>(
                 .into()]
             } else {
                 match ty.kind() {
-                    TyKind::Dynamic(_, _, rustc_middle::ty::DynKind::Dyn) => {
+                    TyKind::Dynamic(_, _) => {
                         let fat_ptr_address = place_address(place, ctx);
                         let fat_ptr_type = ctx.type_from_cache(Ty::new_ptr(
                             ctx.tcx(),
@@ -281,9 +281,6 @@ pub fn handle_terminator<'tcx>(
                             }
                             .into(),
                         ]
-                    }
-                    TyKind::Dynamic(_, _, rustc_middle::ty::DynKind::DynStar) => {
-                        todo!("Can't drop dyn star yet!")
                     }
                     _ => {
                         let sig =

@@ -198,7 +198,7 @@ pub fn handle_rvalue<'tcx>(
                 );
                 let target_type = ctx.type_from_cache(*to_ty);
                 let Type::FnPtr(target_sig) = target_type else {
-                    rustc_middle::bug!(
+                    rustc_span::bug!(
                         "ClosureFnPointer target not a fn ptr. {}",
                         target_type.mangle(ctx)
                     )

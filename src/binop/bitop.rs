@@ -6,7 +6,7 @@ use cilly::{
     {cilnode::MethodKind, ClassRef, Int, MethodRef},
 };
 use rustc_codegen_clr_type::GetTypeExt;
-use rustc_middle::span_bug;
+use rustc_span::span_bug;
 use rustc_middle::ty::{IntTy, Ty, TyKind, UintTy};
 
 pub fn bit_and_unchecked<'tcx>(
