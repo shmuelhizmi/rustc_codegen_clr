@@ -133,6 +133,12 @@ impl CExporter {
         inputs: &[(Type, Option<Interned<IString>>)],
         sig: Interned<FnSig>,
     ) -> Result<String, TypeCheckError> {
+        if let Type::Int(Int::I128 | Int::U128) = tpe {
+            let rhs_tpe = rhs.typecheck(sig, locals, asm)?;
+            let lhs = Self::node_to_string(lhs, asm, locals, inputs, sig)?;
+            let rhs = Self::node_to_string(rhs, asm, locals, inputs, sig)?;
+            return Ok(wide_binop(&lhs, tpe, &rhs, rhs_tpe, op));
+        }
         let lhs = Self::node_to_string(lhs, asm, locals, inputs, sig)?;
         let rhs = Self::node_to_string(rhs, asm, locals, inputs, sig)?;
         Ok(match op {
@@ -145,9 +151,6 @@ impl CExporter {
                 Type::Float(_) => format!("({lhs}) + ({rhs})"),
                 Type::Int(Int::ISize) => {
                     format!("(intptr_t)((uintptr_t)({lhs}) + (uintptr_t)({rhs}))")
-                }
-                Type::Int(Int::I128) => {
-                    format!("(__int128)((__uint128_t)({lhs}) + (__uint128_t)({rhs}))")
                 }
                 Type::Int(Int::I64) => format!("(int64_t)((uint64_t)({lhs}) + (uint64_t)({rhs}))"),
                 Type::Int(Int::I32) => format!("(int32_t)((uint32_t)({lhs}) + (uint32_t)({rhs}))"),
@@ -171,9 +174,6 @@ impl CExporter {
                     tpe = c_tpe(asm[type_idx], asm)
                 ),
                 Type::FnPtr(_) => format!("({lhs}) - ({rhs})"),
-                Type::Int(Int::I128) => {
-                    format!("(__int128)((__uint128_t)({lhs}) - (__uint128_t)({rhs}))")
-                }
                 Type::Int(Int::I64) => {
                     format!("(int64_t)((uint64_t)({lhs}) - (uint64_t)({rhs}))")
                 }
@@ -207,7 +207,6 @@ impl CExporter {
                     }
                     Int::I32 => format!("(int32_t)((uint32_t)({lhs}) * (uint32_t)({rhs}))"),
                     Int::I64 => format!("(int64_t)((uint64_t)({lhs}) * (uint64_t)({rhs}))"),
-                    Int::I128 => format!("(__int128)((__uint128_t)({lhs}) * (__uint128_t)({rhs}))"),
                     Int::ISize => format!("(intptr_t)((uintptr_t)({lhs}) * (uintptr_t)({rhs}))"),
                     Int::U16 => format!("(uint16_t)(((uint32_t)({lhs})) * ((uint32_t)({rhs})))"),
                     _ => format!("({lhs}) * ({rhs})"),
@@ -299,7 +298,6 @@ impl CExporter {
                 Type::Int(Int::I16) => format!("(int16_t)((uint16_t)({lhs}) << ({rhs}))"),
                 Type::Int(Int::I32) => format!("(int32_t)((uint32_t)({lhs}) << ({rhs}))"),
                 Type::Int(Int::I64) => format!("(int64_t)((uint64_t)({lhs}) << ({rhs}))"),
-                Type::Int(Int::I128) => format!("(__int128)((__uint128_t)({lhs}) << ({rhs}))"),
                 Type::Int(Int::ISize) => format!("(intptr_t)((uintptr_t)({lhs}) << ({rhs}))"),
                 Type::Int(_) => format!("({lhs}) << ({rhs})"),
                 _ => todo!("can't shl {tpe:?}"),
@@ -348,22 +346,14 @@ impl CExporter {
                 Const::I16(v) => format!("{v}"),
                 Const::I32(v) => format!("{v}"),
                 Const::I64(v) => format!("((int64_t)0x{v:x}L)"),
-                Const::I128(v) => {
-                    let low = *v as u128 as u64;
-                    let high = ((*v as u128) >> 64) as u64;
-                    format!("(__int128)((unsigned __int128)(0x{low:x}) | ((unsigned __int128)(0x{high:x}) << 64))")
-                }
+                Const::I128(v) => wide_const(*v as u128, Int::I128),
                 Const::ISize(v) => format!("(intptr_t)0x{v:x}L"),
                 // For u8 and u16, using hex makes no sense(uses more chars)
                 Const::U8(v) => format!("{v}"),
                 Const::U16(v) => format!("{v}"),
                 Const::U32(v) => format!("{v}"),
                 Const::U64(v) => format!("0x{v:x}uL"),
-                Const::U128(v) => {
-                    let low = *v as u64;
-                    let high = ({ *v } >> 64) as u64;
-                    format!("((unsigned __int128)(0x{low:x}) | ((unsigned __int128)(0x{high:x}) << 64))")
-                }
+                Const::U128(v) => wide_const(*v, Int::U128),
                 Const::USize(v) => {
                     if *v < u32::MAX as u64 {
                         format!("{v}")
@@ -416,22 +406,14 @@ impl CExporter {
                 Const::I16(v) => format!("(int16_t)0x{v:x}"),
                 Const::I32(v) => format!("((int32_t)0x{v:x})"),
                 Const::I64(v) => format!("((int64_t)0x{v:x}L)"),
-                Const::I128(v) => {
-                    let low = *v as u128 as u64;
-                    let high = ((*v as u128) >> 64) as u64;
-                    format!("(__int128)((unsigned __int128)(0x{low:x}) | ((unsigned __int128)(0x{high:x}) << 64))")
-                }
+                Const::I128(v) => wide_const(*v as u128, Int::I128),
                 Const::ISize(v) => format!("(intptr_t)0x{v:x}L"),
                 // For u8 and u16, using hex makes no sense(uses more chars)
                 Const::U8(v) => format!("(uint8_t){v}"),
                 Const::U16(v) => format!("(uint16_t){v}"),
                 Const::U32(v) => format!("{v}u"),
                 Const::U64(v) => format!("0x{v:x}uL"),
-                Const::U128(v) => {
-                    let low = *v as u64;
-                    let high = ({ *v } >> 64) as u64;
-                    format!("((unsigned __int128)(0x{low:x}) | ((unsigned __int128)(0x{high:x}) << 64))")
-                }
+                Const::U128(v) => wide_const(*v, Int::U128),
                 Const::USize(v) => format!("(uintptr_t)0x{v:x}uL"),
                 Const::PlatformString(string_idx) => format!("{:?}", &asm[*string_idx]),
                 Const::Bool(val) => {
@@ -471,10 +453,17 @@ impl CExporter {
                 )?
             }
             CILNode::UnOp(node_idx, ref un_op) => match un_op {
-                super::cilnode::UnOp::Not => format!(
-                    "~({})",
-                    Self::node_to_string(asm[node_idx].clone(), asm, locals, inputs, sig)?
-                ),
+                super::cilnode::UnOp::Not => {
+                    let tpe = asm[node_idx].clone().typecheck(sig, locals, asm)?;
+                    let value =
+                        Self::node_to_string(asm[node_idx].clone(), asm, locals, inputs, sig)?;
+                    match tpe {
+                        Type::Int(wide @ (Int::I128 | Int::U128)) => {
+                            format!("{}_NOT({value})", wide_prefix(wide))
+                        }
+                        _ => format!("~({value})"),
+                    }
+                }
                 super::cilnode::UnOp::Neg => {
                     let tpe = node.typecheck(sig, locals, asm)?;
                     match tpe {
@@ -507,7 +496,7 @@ impl CExporter {
                             Self::node_to_string(asm[node_idx].clone(), asm, locals, inputs, sig)?
                         ),
                         Type::Int(Int::I128) => format!(
-                            "(__int128_t)(0 - ((__uint128_t)({})))",
+                            "RCL_I128_NEG({})",
                             Self::node_to_string(asm[node_idx].clone(), asm, locals, inputs, sig)?
                         ),
                         Type::Int(Int::ISize) => format!(
@@ -563,7 +552,17 @@ impl CExporter {
                 target,
                 extend,
             } => {
+                let input_tpe = asm[input].clone().typecheck(sig, locals, asm)?;
                 let input = Self::node_to_string(asm[input].clone(), asm, locals, inputs, sig)?;
+                // A 128-bit value is narrowed from its low 64 bits.
+                let input = match input_tpe {
+                    Type::Int(Int::I128 | Int::U128)
+                        if !matches!(target, Int::I128 | Int::U128) =>
+                    {
+                        format!("RCL_128_LO64({input})")
+                    }
+                    _ => input,
+                };
                 match (target, extend) {
                     (Int::U8, ExtendKind::ZeroExtend) => format!("(uint8_t)({input})"),
                     (Int::U8, ExtendKind::SignExtend) => todo!(),
@@ -573,8 +572,14 @@ impl CExporter {
                     (Int::U32, ExtendKind::SignExtend) => format!("(uint32_t)(int32_t)({input})"),
                     (Int::U64, ExtendKind::ZeroExtend) => format!("(uint64_t)({input})"),
                     (Int::U64, ExtendKind::SignExtend) => format!("(uint64_t)(int64_t)({input})"),
-                    (Int::U128, ExtendKind::ZeroExtend) => format!("(__uint128_t)({input})"),
-                    (Int::U128, ExtendKind::SignExtend) => todo!(),
+                    // As the C cast this used to be: the input's own type says how it is extended.
+                    (Int::U128, ExtendKind::ZeroExtend) => widen(&input, input_tpe, Int::U128),
+                    (Int::U128 | Int::I128, ExtendKind::SignExtend) => {
+                        extend_to_wide(&input, input_tpe, target, true)
+                    }
+                    (Int::I128, ExtendKind::ZeroExtend) => {
+                        extend_to_wide(&input, input_tpe, target, false)
+                    }
                     (Int::USize, ExtendKind::ZeroExtend) => format!("(uintptr_t)({input})"),
                     (Int::USize, ExtendKind::SignExtend) => {
                         format!("(uintptr_t)(intptr_t)({input})")
@@ -587,8 +592,6 @@ impl CExporter {
                     (Int::I32, ExtendKind::SignExtend) => format!("(int32_t)({input})"),
                     (Int::I64, ExtendKind::ZeroExtend) => format!("(int64_t)(uint64_t)({input})"),
                     (Int::I64, ExtendKind::SignExtend) => format!("(int64_t)({input})"),
-                    (Int::I128, ExtendKind::ZeroExtend) => todo!(),
-                    (Int::I128, ExtendKind::SignExtend) => todo!(),
                     (Int::ISize, ExtendKind::ZeroExtend) => {
                         format!("(intptr_t)(uintptr_t)({input})")
                     }
@@ -600,12 +603,18 @@ impl CExporter {
                 target,
                 is_signed,
             } => {
+                let input_tpe = asm[input].clone().typecheck(sig, locals, asm)?;
                 let input = Self::node_to_string(asm[input].clone(), asm, locals, inputs, sig)?;
-                match target {
-                    super::Float::F16 => todo!(),
-                    super::Float::F32 => format!("(float)({input})"),
-                    super::Float::F64 => format!("(double)({input})"),
-                    super::Float::F128 => todo!(),
+                match (target, input_tpe) {
+                    (super::Float::F16 | super::Float::F128, _) => todo!(),
+                    (super::Float::F32, Type::Int(wide @ (Int::I128 | Int::U128))) => {
+                        format!("{}_TO_F32({input})", wide_prefix(wide))
+                    }
+                    (super::Float::F64, Type::Int(wide @ (Int::I128 | Int::U128))) => {
+                        format!("{}_TO_F64({input})", wide_prefix(wide))
+                    }
+                    (super::Float::F32, _) => format!("(float)({input})"),
+                    (super::Float::F64, _) => format!("(double)({input})"),
                 }
             }
             CILNode::RefToPtr(node_idx) => {
@@ -853,47 +862,73 @@ impl CExporter {
                         return Ok(format!("goto {label};"));
                     }
                 };
+                // A 128-bit value is compared by the `RCL_*` macros, anything else by the C operators.
+                let truth = |node_idx: Interned<CILNode>, asm: &mut Assembly| -> Result<String, TypeCheckError> {
+                    let tpe = asm[node_idx].clone().typecheck(sig, locals, asm)?;
+                    let node = Self::node_to_string(asm[node_idx].clone(), asm, locals, inputs, sig)?;
+                    Ok(match tpe {
+                        Type::Int(Int::I128 | Int::U128) => format!(
+                            "!RCL_U128_EQ({}, RCL_U128_C(0, 0))",
+                            widen(&node, tpe, Int::U128)
+                        ),
+                        _ => node,
+                    })
+                };
+                let compare = |lhs: Interned<CILNode>,
+                               rhs: Interned<CILNode>,
+                               op: &str,
+                               asm: &mut Assembly|
+                 -> Result<String, TypeCheckError> {
+                    let lhs_tpe = asm[lhs].clone().typecheck(sig, locals, asm)?;
+                    let rhs_tpe = match lhs_tpe {
+                        Type::Int(Int::I128 | Int::U128) => {
+                            asm[rhs].clone().typecheck(sig, locals, asm)?
+                        }
+                        _ => lhs_tpe,
+                    };
+                    let lhs = Self::node_to_string(asm[lhs].clone(), asm, locals, inputs, sig)?;
+                    let rhs = Self::node_to_string(asm[rhs].clone(), asm, locals, inputs, sig)?;
+                    let Some(wide) = wide_kind(lhs_tpe, rhs_tpe) else {
+                        return Ok(format!("({lhs}) {op} ({rhs})"));
+                    };
+                    let prefix = wide_prefix(wide);
+                    let lhs = widen(&lhs, lhs_tpe, wide);
+                    let rhs = widen(&rhs, rhs_tpe, wide);
+                    Ok(match op {
+                        "==" => format!("{prefix}_EQ({lhs}, {rhs})"),
+                        "!=" => format!("!{prefix}_EQ({lhs}, {rhs})"),
+                        "<" => format!("{prefix}_LT({lhs}, {rhs})"),
+                        ">" => format!("{prefix}_GT({lhs}, {rhs})"),
+                        "<=" => format!("!{prefix}_GT({lhs}, {rhs})"),
+                        ">=" => format!("!{prefix}_LT({lhs}, {rhs})"),
+                        _ => unreachable!("no comparison is written {op}"),
+                    })
+                };
                 match cond {
-                    BranchCond::True(node_idx) => format!(
-                        "if({node}) goto {label};",
-                        node =
-                            Self::node_to_string(asm[*node_idx].clone(), asm, locals, inputs, sig)?
-                    ),
-                    BranchCond::False(node_idx) => format!(
-                        "if(!({node})) goto  {label};",
-                        node =
-                            Self::node_to_string(asm[*node_idx].clone(), asm, locals, inputs, sig)?
-                    ),
-                    BranchCond::Eq(lhs, rhs) => format!(
-                        "if(({lhs}) == ({rhs})) goto  {label};",
-                        lhs = Self::node_to_string(asm[*lhs].clone(), asm, locals, inputs, sig)?,
-                        rhs = Self::node_to_string(asm[*rhs].clone(), asm, locals, inputs, sig)?
-                    ),
-                    BranchCond::Ne(lhs, rhs) => format!(
-                        "if(({lhs}) != ({rhs})) goto  {label};",
-                        lhs = Self::node_to_string(asm[*lhs].clone(), asm, locals, inputs, sig)?,
-                        rhs = Self::node_to_string(asm[*rhs].clone(), asm, locals, inputs, sig)?
-                    ),
-                    BranchCond::Lt(lhs, rhs, cmp_kind) => format!(
-                        "if(({lhs}) < ({rhs})) goto  {label};",
-                        lhs = Self::node_to_string(asm[*lhs].clone(), asm, locals, inputs, sig)?,
-                        rhs = Self::node_to_string(asm[*rhs].clone(), asm, locals, inputs, sig)?
-                    ),
-                    BranchCond::Gt(lhs, rhs, _cmp_kind) => format!(
-                        "if(({lhs}) > ({rhs})) goto  {label};",
-                        lhs = Self::node_to_string(asm[*lhs].clone(), asm, locals, inputs, sig)?,
-                        rhs = Self::node_to_string(asm[*rhs].clone(), asm, locals, inputs, sig)?
-                    ),
-                    BranchCond::Le(lhs, rhs, _cmp_kind) => format!(
-                        "if(({lhs}) <= ({rhs})) goto  {label};",
-                        lhs = Self::node_to_string(asm[*lhs].clone(), asm, locals, inputs, sig)?,
-                        rhs = Self::node_to_string(asm[*rhs].clone(), asm, locals, inputs, sig)?
-                    ),
-                    BranchCond::Ge(lhs, rhs, _cmp_kind) => format!(
-                        "if(({lhs}) >= ({rhs})) goto  {label};",
-                        lhs = Self::node_to_string(asm[*lhs].clone(), asm, locals, inputs, sig)?,
-                        rhs = Self::node_to_string(asm[*rhs].clone(), asm, locals, inputs, sig)?
-                    ),
+                    BranchCond::True(node_idx) => {
+                        format!("if({node}) goto {label};", node = truth(*node_idx, asm)?)
+                    }
+                    BranchCond::False(node_idx) => {
+                        format!("if(!({node})) goto  {label};", node = truth(*node_idx, asm)?)
+                    }
+                    BranchCond::Eq(lhs, rhs) => {
+                        format!("if({}) goto  {label};", compare(*lhs, *rhs, "==", asm)?)
+                    }
+                    BranchCond::Ne(lhs, rhs) => {
+                        format!("if({}) goto  {label};", compare(*lhs, *rhs, "!=", asm)?)
+                    }
+                    BranchCond::Lt(lhs, rhs, _cmp_kind) => {
+                        format!("if({}) goto  {label};", compare(*lhs, *rhs, "<", asm)?)
+                    }
+                    BranchCond::Gt(lhs, rhs, _cmp_kind) => {
+                        format!("if({}) goto  {label};", compare(*lhs, *rhs, ">", asm)?)
+                    }
+                    BranchCond::Le(lhs, rhs, _cmp_kind) => {
+                        format!("if({}) goto  {label};", compare(*lhs, *rhs, "<=", asm)?)
+                    }
+                    BranchCond::Ge(lhs, rhs, _cmp_kind) => {
+                        format!("if({}) goto  {label};", compare(*lhs, *rhs, ">=", asm)?)
+                    }
                 }
             }
             CILRoot::SourceFileInfo {
@@ -1481,6 +1516,7 @@ impl CExporter {
             header = header.replace("_tcctor();", "");
         }
 
+        out.write_all(include_str!("c_int128.h").as_bytes())?;
         out.write_all(header.as_bytes())?;
         out.write_all(b"\n/*END OF BUILTIN HEADER*/\n")?;
         out.write_all(&type_defs)?;
@@ -1507,6 +1543,102 @@ impl CExporter {
             format!("#line {line_start} {file:?}", file = &asm[file])
         }
     }
+}
+/// The start of the names of the `c_int128.h` macros for this 128-bit integer.
+fn wide_prefix(int: Int) -> &'static str {
+    match int {
+        Int::U128 => "RCL_U128",
+        Int::I128 => "RCL_I128",
+        _ => panic!("{int:?} is not 128 bits wide"),
+    }
+}
+/// The 128-bit integer an operation on these two types is done in, if either is one. As in C, one unsigned
+/// operand makes the operation unsigned.
+fn wide_kind(lhs: Type, rhs: Type) -> Option<Int> {
+    match (lhs, rhs) {
+        (Type::Int(Int::U128), _) | (_, Type::Int(Int::U128)) => Some(Int::U128),
+        (Type::Int(Int::I128), _) | (_, Type::Int(Int::I128)) => Some(Int::I128),
+        _ => None,
+    }
+}
+/// A 128-bit constant.
+fn wide_const(value: u128, int: Int) -> String {
+    format!(
+        "{}_C(0x{:x}uLL, 0x{:x}uLL)",
+        wide_prefix(int),
+        (value >> 64) as u64,
+        value as u64
+    )
+}
+/// `value`, of type `from`, as the 128-bit integer `to`: what a C cast to `to` gives.
+fn widen(value: &str, from: Type, to: Int) -> String {
+    let prefix = wide_prefix(to);
+    match from {
+        Type::Int(int @ (Int::I128 | Int::U128)) if int == to => value.into(),
+        Type::Int(Int::I128) => format!("RCL_128_AS_U({value})"),
+        Type::Int(Int::U128) => format!("RCL_128_AS_I({value})"),
+        Type::Int(int) if int.is_signed() => format!("{prefix}_FROM_I64({value})"),
+        Type::Int(_) | Type::Bool => format!("{prefix}_FROM_U64({value})"),
+        Type::Ptr(_) | Type::Ref(_) | Type::FnPtr(_) => {
+            format!("{prefix}_FROM_U64((uintptr_t)({value}))")
+        }
+        Type::Float(_) => format!("{prefix}_FROM_F64({value})"),
+        _ => panic!("{from:?} can't be made a 128-bit integer"),
+    }
+}
+/// `value`, of type `from`, as the 128-bit integer `to`, with the new high bits copied from its sign bit when
+/// `signed` and zero otherwise, whatever the signedness of `from`.
+fn extend_to_wide(value: &str, from: Type, to: Int, signed: bool) -> String {
+    let prefix = wide_prefix(to);
+    match from {
+        Type::Int(Int::I128 | Int::U128) => widen(value, from, to),
+        Type::Int(int) => {
+            let bits = int.bits().unwrap_or(64);
+            if signed {
+                format!("{prefix}_FROM_I64((int{bits}_t)({value}))")
+            } else {
+                format!("{prefix}_FROM_U64((uint{bits}_t)({value}))")
+            }
+        }
+        _ => widen(value, from, to),
+    }
+}
+/// A binary operation with a 128-bit left side, as the `c_int128.h` macro for it.
+fn wide_binop(lhs: &str, lhs_tpe: Type, rhs: &str, rhs_tpe: Type, op: BinOp) -> String {
+    if let BinOp::Shl | BinOp::Shr | BinOp::ShrUn = op {
+        // A shift is done in the type of the value shifted; the amount is an ordinary integer.
+        let Type::Int(int) = lhs_tpe else {
+            panic!("{lhs_tpe:?} can't be shifted as a 128-bit integer")
+        };
+        let prefix = wide_prefix(int);
+        let amount = match rhs_tpe {
+            Type::Int(Int::I128 | Int::U128) => format!("RCL_128_LO64({rhs})"),
+            _ => rhs.into(),
+        };
+        return match op {
+            BinOp::Shl => format!("{prefix}_SHL({lhs}, {amount})"),
+            _ => format!("{prefix}_SHR({lhs}, {amount})"),
+        };
+    }
+    let wide = wide_kind(lhs_tpe, rhs_tpe).expect("one side of a 128-bit operation is 128 bits wide");
+    let prefix = wide_prefix(wide);
+    let lhs = widen(lhs, lhs_tpe, wide);
+    let rhs = widen(rhs, rhs_tpe, wide);
+    let name = match op {
+        BinOp::Add => "ADD",
+        BinOp::Sub => "SUB",
+        BinOp::Mul => "MUL",
+        BinOp::Div | BinOp::DivUn => "DIV",
+        BinOp::Rem | BinOp::RemUn => "REM",
+        BinOp::And => "AND",
+        BinOp::Or => "OR",
+        BinOp::XOr => "XOR",
+        BinOp::Eq => "EQ",
+        BinOp::Lt | BinOp::LtUn => "LT",
+        BinOp::Gt | BinOp::GtUn => "GT",
+        BinOp::Shl | BinOp::Shr | BinOp::ShrUn => unreachable!("shifts are written above"),
+    };
+    format!("{prefix}_{name}({lhs}, {rhs})")
 }
 fn call_entry(out: &mut impl Write, asm: &Assembly) -> Result<(), std::io::Error> {
     let cctor_call = if asm.has_cctor() { "_cctor();" } else { "" };

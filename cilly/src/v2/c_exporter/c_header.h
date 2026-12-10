@@ -1,12 +1,8 @@
 #include <stdio.h>
 #include <stdint.h>
-/* Backup for targets that don't support i128 - TODO: replace this with software emulation!*/
-#if !defined(__SIZEOF_INT128__) || defined(__LCC__)
-#define __int128_t long long
-#define __int128 __int128_t
-#define __uint128_t unsigned long long
-#define uint128_t unsigned long long
-#endif
+/* 128-bit integers are `rcl_u128` and `rcl_i128` from c_int128.h, which the exporter writes above this file.
+   Everything here works on them through the `RCL_*` macros, so it is the same text for a compiler with
+   `__int128` and for one without. */
 #if !defined(__TINYC__) && !defined(__LCC__)
 #include <stdbool.h>
 #elif defined(__LCC__)
@@ -83,57 +79,11 @@ inline uint64_t __builtin_bswap64(uint64_t val){
     rptr[7] = ptr[0];
     return res;
 }
-inline uint128_t __builtin_bswap128(uint128_t val){
-    uint128_t res;
-    uint8_t* ptr = (uint8_t*)&val;
-    uint8_t* rptr = (uint8_t*)&res;
-    rptr[0] = ptr[15];
-    rptr[1] = ptr[14];
-    rptr[2] = ptr[13];
-    rptr[3] = ptr[12];
-    rptr[4] = ptr[11];
-    rptr[5] = ptr[10];
-    rptr[6] = ptr[9];
-    rptr[7] = ptr[8];
-    rptr[8] = ptr[7];
-    rptr[9] = ptr[6];
-    rptr[10] = ptr[5];
-    rptr[11] = ptr[4];
-    rptr[12] = ptr[3];
-    rptr[13] = ptr[2];
-    rptr[14] = ptr[1];
-    rptr[16] = ptr[0];
-    return res;
+#endif
+/* The bytes of a 128-bit value in the opposite order: each half reversed, and the two halves swapped. */
+static inline rcl_u128 rcl_bswap128(rcl_u128 val){
+    return RCL_U128_C(__builtin_bswap64(RCL_128_LO64(val)), __builtin_bswap64(RCL_128_HI64(val)));
 }
-#endif
-#ifdef __clang__
-static inline __uint128_t __builtin_bswap128(__uint128_t val){
-    __uint128_t res;
-    uint8_t* ptr = &val;
-    uint8_t* rptr = &res;
-    rptr[0] = ptr[15];
-    rptr[1] = ptr[14];
-    rptr[2] = ptr[13];
-    rptr[3] = ptr[12];
-    rptr[4] = ptr[11];
-    rptr[5] = ptr[10];
-    rptr[6] = ptr[9];
-    rptr[7] = ptr[8];
-    rptr[8] = ptr[7];
-    rptr[9] = ptr[6];
-    rptr[10] = ptr[5];
-    rptr[11] = ptr[4];
-    rptr[12] = ptr[3];
-    rptr[13] = ptr[2];
-    rptr[14] = ptr[1];
-    rptr[15] = ptr[0];
-    return res;
-}
-#else
-#if defined(__SIZEOF_INT128__) && !defined(__LCC__)
-__uint128_t __builtin_bswap128(__uint128_t val);
-#endif
-#endif
 /* A compiler with no thread-local storage gets one copy shared by every thread, which is only right for a
    single-threaded program. tcc has real thread-local storage since 2026: the exporter probes the compiler and
    defines RCL_NATIVE_TLS when `_Thread_local` compiles. */
@@ -217,116 +167,116 @@ void abort(){
 }
 #endif
 /*Wrappers for certain 128 bit ops: TODO: remove this once all ops are ported to new cilly builtins*/
-#define System_UInt128_op_Additionu128u128u128(lhs, rhs) (lhs + rhs)
-#define System_Int128_op_Additioni128i128i128(lhs, rhs) (__int128)((unsigned __int128)lhs + (unsigned __int128)rhs)
+#define System_UInt128_op_Additionu128u128u128(lhs, rhs) RCL_U128_ADD(lhs, rhs)
+#define System_Int128_op_Additioni128i128i128(lhs, rhs) RCL_I128_ADD(lhs, rhs)
 
-#define System_UInt128_op_Subtractionu128u128u128(lhs, rhs) (lhs - rhs)
-#define System_Int128_op_Subtractioni128i128i128(lhs, rhs) (__int128)((unsigned __int128)lhs - (unsigned __int128)rhs)
+#define System_UInt128_op_Subtractionu128u128u128(lhs, rhs) RCL_U128_SUB(lhs, rhs)
+#define System_Int128_op_Subtractioni128i128i128(lhs, rhs) RCL_I128_SUB(lhs, rhs)
 
-#define System_Int128_op_LessThani128i128b(lhs, rhs) (lhs < rhs)
-#define System_UInt128_op_LessThanu128u128b(lhs, rhs) (lhs < rhs)
+#define System_Int128_op_LessThani128i128b(lhs, rhs) RCL_I128_LT(lhs, rhs)
+#define System_UInt128_op_LessThanu128u128b(lhs, rhs) RCL_U128_LT(lhs, rhs)
 
-#define System_Int128_op_GreaterThani128i128b(lhs, rhs) (lhs > rhs)
-#define System_UInt128_op_GreaterThanu128u128b(lhs, rhs) (lhs > rhs)
+#define System_Int128_op_GreaterThani128i128b(lhs, rhs) RCL_I128_GT(lhs, rhs)
+#define System_UInt128_op_GreaterThanu128u128b(lhs, rhs) RCL_U128_GT(lhs, rhs)
 
-#define System_UInt128_op_Multiplyu128u128u128(lhs, rhs) (lhs * rhs)
-#define System_Int128_op_Multiplyi128i128i128(lhs, rhs) ((unsigned __int128)lhs * (unsigned __int128)rhs)
+#define System_UInt128_op_Multiplyu128u128u128(lhs, rhs) RCL_U128_MUL(lhs, rhs)
+#define System_Int128_op_Multiplyi128i128i128(lhs, rhs) RCL_I128_MUL(lhs, rhs)
 
-#define System_UInt128_op_Divisionu128u128u128(lhs, rhs) (lhs / rhs)
-#define System_UInt128_op_RightShiftu128i32u128(val, amount) val >> amount
-#define System_Int128_op_RightShifti128i32i128(val, amount) val >> amount
+#define System_UInt128_op_Divisionu128u128u128(lhs, rhs) RCL_U128_DIV(lhs, rhs)
+#define System_UInt128_op_RightShiftu128i32u128(val, amount) RCL_U128_SHR(val, amount)
+#define System_Int128_op_RightShifti128i32i128(val, amount) RCL_I128_SHR(val, amount)
 
-#define System_Int128_op_LeftShifti128i32i128(val, amount) val << amount
-#define System_UInt128_op_LeftShiftu128i32u128(val, amount) val << amount
+#define System_Int128_op_LeftShifti128i32i128(val, amount) RCL_I128_SHL(val, amount)
+#define System_UInt128_op_LeftShiftu128i32u128(val, amount) RCL_U128_SHL(val, amount)
 
-#define System_Int128_op_BitwiseOri128i128i128(lhs, rhs) (lhs | rhs)
-#define System_UInt128_op_BitwiseOru128u128u128(lhs, rhs) (lhs | rhs)
+#define System_Int128_op_BitwiseOri128i128i128(lhs, rhs) RCL_I128_OR(lhs, rhs)
+#define System_UInt128_op_BitwiseOru128u128u128(lhs, rhs) RCL_U128_OR(lhs, rhs)
 
-#define System_Int128_op_ExclusiveOri128i128i128(lhs, rhs) (lhs ^ rhs)
-#define System_UInt128_op_ExclusiveOru128u128u128(lhs, rhs) (lhs ^ rhs)
+#define System_Int128_op_ExclusiveOri128i128i128(lhs, rhs) RCL_I128_XOR(lhs, rhs)
+#define System_UInt128_op_ExclusiveOru128u128u128(lhs, rhs) RCL_U128_XOR(lhs, rhs)
 
-#define System_Int128_op_BitwiseAndi128i128i128(lhs, rhs) (lhs & rhs)
-#define System_UInt128_op_BitwiseAndu128u128u128(lhs, rhs) (lhs & rhs)
+#define System_Int128_op_BitwiseAndi128i128i128(lhs, rhs) RCL_I128_AND(lhs, rhs)
+#define System_UInt128_op_BitwiseAndu128u128u128(lhs, rhs) RCL_U128_AND(lhs, rhs)
 
-#define System_Int128_op_UnaryNegationi128i128(val) (__int128_t)(0 - ((__uint128_t)(val)))
+#define System_Int128_op_UnaryNegationi128i128(val) RCL_I128_NEG(val)
 
-#define System_UInt128_op_Explicitu128u64(val) (uint64_t)(val)
-#define System_UInt128_op_Explicitu128u32(val) (uint32_t)(val)
-#define System_UInt128_op_Explicitu128u16(val) (uint16_t)(val)
-#define System_UInt128_op_Explicitu128u8(val) (uint8_t)(val)
-#define System_UInt128_op_Explicitu128usize(val) (uintptr_t) val
-#define System_UInt128_op_Explicitu128i64(val) (int64_t)(val)
-#define System_UInt128_op_Explicitu128i32(val) (int32_t)(val)
-#define System_UInt128_op_Explicitu128i16(val) (int16_t)(val)
-#define System_UInt128_op_Explicitu128i8(val) (int8_t)(val)
-#define System_UInt128_op_Explicitu128isize(val) (intptr_t) val
+#define System_UInt128_op_Explicitu128u64(val) ((uint64_t)RCL_128_LO64(val))
+#define System_UInt128_op_Explicitu128u32(val) ((uint32_t)RCL_128_LO64(val))
+#define System_UInt128_op_Explicitu128u16(val) ((uint16_t)RCL_128_LO64(val))
+#define System_UInt128_op_Explicitu128u8(val) ((uint8_t)RCL_128_LO64(val))
+#define System_UInt128_op_Explicitu128usize(val) ((uintptr_t)RCL_128_LO64(val))
+#define System_UInt128_op_Explicitu128i64(val) ((int64_t)RCL_128_LO64(val))
+#define System_UInt128_op_Explicitu128i32(val) ((int32_t)RCL_128_LO64(val))
+#define System_UInt128_op_Explicitu128i16(val) ((int16_t)RCL_128_LO64(val))
+#define System_UInt128_op_Explicitu128i8(val) ((int8_t)RCL_128_LO64(val))
+#define System_UInt128_op_Explicitu128isize(val) ((intptr_t)RCL_128_LO64(val))
 
-#define System_UInt128_op_Explicitu128f32(val) (float)(val)
-#define System_UInt128_op_Explicitu128f64(val) (double)(val)
+#define System_UInt128_op_Explicitu128f32(val) RCL_U128_TO_F32(val)
+#define System_UInt128_op_Explicitu128f64(val) RCL_U128_TO_F64(val)
 
-#define System_Int128_op_Expliciti128f32(val) (float)(val)
-#define System_Int128_op_Expliciti128f64(val) (double)(val)
+#define System_Int128_op_Expliciti128f32(val) RCL_I128_TO_F32(val)
+#define System_Int128_op_Expliciti128f64(val) RCL_I128_TO_F64(val)
 
-#define System_Int128_op_Expliciti128i8(val) (int8_t)(val)
-#define System_Int128_op_Expliciti128i16(val) (int16_t)(val)
-#define System_Int128_op_Expliciti128i32(val) (int32_t)(val)
-#define System_Int128_op_Expliciti128i64(val) (int64_t)(val)
-#define System_Int128_op_Expliciti128isize(val) (intptr_t) val
-#define System_Int128_op_Expliciti128u8(val) (uint8_t)(val)
-#define System_Int128_op_Expliciti128u16(val) (uint16_t)(val)
-#define System_Int128_op_Expliciti128u32(val) (uint32_t)(val)
-#define System_Int128_op_Expliciti128u64(val) (uint64_t)(val)
-#define System_Int128_op_Expliciti128usize(val) (uintptr_t) val
+#define System_Int128_op_Expliciti128i8(val) ((int8_t)RCL_128_LO64(val))
+#define System_Int128_op_Expliciti128i16(val) ((int16_t)RCL_128_LO64(val))
+#define System_Int128_op_Expliciti128i32(val) ((int32_t)RCL_128_LO64(val))
+#define System_Int128_op_Expliciti128i64(val) ((int64_t)RCL_128_LO64(val))
+#define System_Int128_op_Expliciti128isize(val) ((intptr_t)RCL_128_LO64(val))
+#define System_Int128_op_Expliciti128u8(val) ((uint8_t)RCL_128_LO64(val))
+#define System_Int128_op_Expliciti128u16(val) ((uint16_t)RCL_128_LO64(val))
+#define System_Int128_op_Expliciti128u32(val) ((uint32_t)RCL_128_LO64(val))
+#define System_Int128_op_Expliciti128u64(val) ((uint64_t)RCL_128_LO64(val))
+#define System_Int128_op_Expliciti128usize(val) ((uintptr_t)RCL_128_LO64(val))
 
-#define System_UInt128_op_Explicitu128i128(val) (__int128_t)(val)
+#define System_UInt128_op_Explicitu128i128(val) RCL_128_AS_I(val)
 
-#define System_UInt128_op_Expliciti8u128(val) (__uint128_t)(val)
-#define System_UInt128_op_Expliciti16u128(val) (__uint128_t)(val)
-#define System_UInt128_op_Expliciti32u128(val) (__uint128_t)(val)
-#define System_UInt128_op_Expliciti64u128(val) (__uint128_t)(val)
-#define System_Int128_op_Expliciti128u128(val) (__uint128_t)(val)
+#define System_UInt128_op_Expliciti8u128(val) RCL_U128_FROM_I64(val)
+#define System_UInt128_op_Expliciti16u128(val) RCL_U128_FROM_I64(val)
+#define System_UInt128_op_Expliciti32u128(val) RCL_U128_FROM_I64(val)
+#define System_UInt128_op_Expliciti64u128(val) RCL_U128_FROM_I64(val)
+#define System_Int128_op_Expliciti128u128(val) RCL_128_AS_U(val)
 #ifndef NO_FLOAT
-static inline __uint128_t System_UInt128_op_Explicitf32u128(float val) {
+static inline rcl_u128 System_UInt128_op_Explicitf32u128(float val) {
     if(val < 0.0){
-        return 0;
+        return RCL_U128_C(0, 0);
     }else{
-        return (__uint128_t)val;
+        return RCL_U128_FROM_F64(val);
     }
 }
-static inline __uint128_t System_UInt128_op_Explicitf64u128(double val) {
+static inline rcl_u128 System_UInt128_op_Explicitf64u128(double val) {
     if(val < 0.0){
-        return 0;
+        return RCL_U128_C(0, 0);
     }else{
-        return (__uint128_t)val;
+        return RCL_U128_FROM_F64(val);
     }
 }
 #endif
 
-#define System_Int128_op_Explicitf64i128(val) (__int128_t)(val)
-#define System_Int128_op_Explicitf32i128(val) (__int128_t)(val)
+#define System_Int128_op_Explicitf64i128(val) RCL_I128_FROM_F64(val)
+#define System_Int128_op_Explicitf32i128(val) RCL_I128_FROM_F64(val)
 
-#define System_Int128_op_Impliciti8i128(val) (__int128_t)(val)
-#define System_Int128_op_Implicitu8i128(val) (__int128_t)(val)
-#define System_Int128_op_Impliciti16i128(val) (__int128_t)(val)
-#define System_Int128_op_Implicitu16i128(val) (__int128_t)(val)
-#define System_Int128_op_Impliciti32i128(val) (__int128_t)(val)
-#define System_Int128_op_Implicitu32i128(val) (__int128_t)(val)
-#define System_Int128_op_Impliciti64i128(val) (__int128_t)(val)
-#define System_Int128_op_Implicitu64i128(val) (__int128_t)(val)
-#define System_Int128_op_Implicitisizei128(val) (__int128_t)(val)
-#define System_Int128_op_Implicitusizei128(val) (__int128_t)(val)
+#define System_Int128_op_Impliciti8i128(val) RCL_I128_FROM_I64(val)
+#define System_Int128_op_Implicitu8i128(val) RCL_I128_FROM_U64(val)
+#define System_Int128_op_Impliciti16i128(val) RCL_I128_FROM_I64(val)
+#define System_Int128_op_Implicitu16i128(val) RCL_I128_FROM_U64(val)
+#define System_Int128_op_Impliciti32i128(val) RCL_I128_FROM_I64(val)
+#define System_Int128_op_Implicitu32i128(val) RCL_I128_FROM_U64(val)
+#define System_Int128_op_Impliciti64i128(val) RCL_I128_FROM_I64(val)
+#define System_Int128_op_Implicitu64i128(val) RCL_I128_FROM_U64(val)
+#define System_Int128_op_Implicitisizei128(val) RCL_I128_FROM_I64(val)
+#define System_Int128_op_Implicitusizei128(val) RCL_I128_FROM_U64(val)
 
-#define System_UInt128_op_Implicitu8u128(val) (__uint128_t)(val)
-#define System_UInt128_op_Implicitu16u128(val) (__uint128_t)(val)
-#define System_UInt128_op_Implicitu32u128(val) (__uint128_t)(val)
-#define System_UInt128_op_Implicitu64u128(val) (__uint128_t)(val)
-#define System_UInt128_op_Implicitusizeu128(val) (__uint128_t)(val)
+#define System_UInt128_op_Implicitu8u128(val) RCL_U128_FROM_U64(val)
+#define System_UInt128_op_Implicitu16u128(val) RCL_U128_FROM_U64(val)
+#define System_UInt128_op_Implicitu32u128(val) RCL_U128_FROM_U64(val)
+#define System_UInt128_op_Implicitu64u128(val) RCL_U128_FROM_U64(val)
+#define System_UInt128_op_Implicitusizeu128(val) RCL_U128_FROM_U64(val)
 
-#define System_Int128_op_OnesComplementi128i128(val) ~val
-#define System_UInt128_op_OnesComplementu128u128(val) ~val
+#define System_Int128_op_OnesComplementi128i128(val) RCL_I128_NOT(val)
+#define System_UInt128_op_OnesComplementu128u128(val) RCL_U128_NOT(val)
 
-#define System_Buffers_Binary_BinaryPrimitives_ReverseEndiannessi128i128(val) (__int128_t) __builtin_bswap128((__uint128_t)val)
-#define System_Buffers_Binary_BinaryPrimitives_ReverseEndiannessu128u128 __builtin_bswap128
+#define System_Buffers_Binary_BinaryPrimitives_ReverseEndiannessi128i128(val) RCL_128_AS_I(rcl_bswap128(RCL_128_AS_U(val)))
+#define System_Buffers_Binary_BinaryPrimitives_ReverseEndiannessu128u128 rcl_bswap128
 #define System_Buffers_Binary_BinaryPrimitives_ReverseEndiannessi8i8(val) val
 
 #define System_Buffers_Binary_BinaryPrimitives_ReverseEndiannessu64u64 __builtin_bswap64
@@ -343,13 +293,13 @@ static inline int32_t System_Numerics_BitOperations_TrailingZeroCountusizei32(ui
 static inline int32_t System_Numerics_BitOperations_TrailingZeroCountu32i32(uint32_t val) {if (val == 0) return sizeof(uint32_t) * 8; return (int32_t) __builtin_ctzl((uint32_t)val);}
 static inline int32_t System_Numerics_BitOperations_TrailingZeroCounti32i32(int32_t val) {if (val == 0) return sizeof(int32_t) * 8; return (int32_t) __builtin_ctzl((uint32_t)val);}
 static inline int32_t System_Numerics_BitOperations_TrailingZeroCountu64i32(uint64_t val) {if (val == 0) return sizeof(uint64_t) * 8; return (int32_t) __builtin_ctzl((uint64_t)val);}
-static inline int32_t System_UInt128_TrailingZeroCountu128u128(__uint128_t val) {
-    if (val == 0) return sizeof(__uint128_t) * 8; 
-    if (((uint64_t)val) == 0){
-        return (int32_t) System_Numerics_BitOperations_TrailingZeroCountu64i32((uint64_t)(val >> 64)) + 64;
+static inline rcl_u128 System_UInt128_TrailingZeroCountu128u128(rcl_u128 val) {
+    if (RCL_128_LO64(val) == 0){
+        if (RCL_128_HI64(val) == 0) return RCL_U128_FROM_U64(128);
+        return RCL_U128_FROM_U64(System_Numerics_BitOperations_TrailingZeroCountu64i32(RCL_128_HI64(val)) + 64);
     }
     else{
-        return (int32_t) System_Numerics_BitOperations_TrailingZeroCountu64i32((uint64_t)(val));
+        return RCL_U128_FROM_U64(System_Numerics_BitOperations_TrailingZeroCountu64i32(RCL_128_LO64(val)));
     }
 }
 static inline int32_t System_Numerics_BitOperations_LeadingZeroCountu64i32(uint64_t val) { if (val == 0) return 64; return __builtin_clzl(val); }
@@ -360,8 +310,8 @@ static inline int32_t System_Numerics_BitOperations_LeadingZeroCountusizei32(uin
 #define System_Numerics_BitOperations_PopCountu32i32(val) __builtin_popcountll((uint32_t)val)
 #define System_Numerics_BitOperations_PopCountu64i32(val) __builtin_popcountll((uint64_t)val)
 #ifndef __SDCC
-static inline __uint128_t System_UInt128_PopCountu128u128(__uint128_t val) {
-    return __builtin_popcountll((uint64_t)val) +  __builtin_popcountll((uint64_t)(val>>64)); 
+static inline rcl_u128 System_UInt128_PopCountu128u128(rcl_u128 val) {
+    return RCL_U128_FROM_U64(__builtin_popcountll(RCL_128_LO64(val)) + __builtin_popcountll(RCL_128_HI64(val)));
 }
 #endif
 
@@ -419,7 +369,7 @@ static inline double System_Double_FusedMultiplyAddf64f64f64f64(double left, dou
 #define System_Object_GetHashCode14System_Runtime11System_Typei32
 #define System_Object_GetHashCodep14System_Runtime11System_Typei32
 
-#define System_Int128_get_MinValuei128() ((__uint128_t)((__int128_t)(-1)) >> 1)
+#define System_Int128_get_MinValuei128() RCL_I128_C(0x7fffffffffffffffuLL, 0xffffffffffffffffuLL)
 #ifndef NO_FLOAT
 static inline float System_Single_MaxNumberf32f32f32(float a, float b)
 {
@@ -514,8 +464,8 @@ double fabsf64(double val);
 #define System_Single_Powf32f32f32(a, b) (float)pow(a, b)
 #define System_Single_Powf64f64f64 pow
 #define System_Double_Powf64f64f64 pow
-#define System_Int128_get_Zeroi128(v) ((__int128_t)0)
-#define System_UInt128_get_Zerou128(v) ((__uint128_t)0)
+#define System_Int128_get_Zeroi128(v) RCL_I128_C(0, 0)
+#define System_UInt128_get_Zerou128(v) RCL_U128_C(0, 0)
 #define System_Math_Minisizeisizeisize(x, y) (((x) < (y)) ? (x) : (y))
 #define System_Math_Maxisizeisizeisize(x, y) (((x) > (y)) ? (x) : (y))
 #define System_Math_Minusizeusizeusize(x, y) (((x) < (y)) ? (x) : (y))
@@ -703,11 +653,11 @@ static inline uint64_t System_UInt64_RotateRightu64i32u64(uint64_t val, int32_t 
      if(amount == 0) return val;
     return (val >> amount) | (val << (64 - amount));
 }
-static inline unsigned __int128 System_UInt128_RotateLeftu128i32u128(unsigned __int128 val, int32_t amount)
+static inline rcl_u128 System_UInt128_RotateLeftu128i32u128(rcl_u128 val, int32_t amount)
 {
-    amount = amount % (sizeof(unsigned __int128)*8);
+    amount = amount % 128;
      if(amount == 0) return val;
-    return ((val << amount) | (val >> ( (sizeof(unsigned __int128)*8) - amount)));
+    return RCL_U128_OR(RCL_U128_SHL(val, amount), RCL_U128_SHR(val, 128 - amount));
 }
 static inline uint64_t System_UInt64_RotateLeftu64i32u64(uint64_t val, int32_t amount)
 {
@@ -715,11 +665,11 @@ static inline uint64_t System_UInt64_RotateLeftu64i32u64(uint64_t val, int32_t a
      if(amount == 0) return val;
     return (val << amount) | (val >> (64 - amount));
 }
-static inline unsigned __int128 System_UInt128_RotateRightu128i32u128(unsigned __int128 val, int32_t amount)
+static inline rcl_u128 System_UInt128_RotateRightu128i32u128(rcl_u128 val, int32_t amount)
 {
-    amount = amount % (sizeof(unsigned __int128)*8);
+    amount = amount % 128;
      if(amount == 0) return val;
-    return ((val >> amount) | (val << ( (sizeof(unsigned __int128)*8) - amount)));
+    return RCL_U128_OR(RCL_U128_SHR(val, amount), RCL_U128_SHL(val, 128 - amount));
 }
 static inline uint8_t System_Byte_RotateLeftu8i32u8(uint8_t val, int32_t amount)
 {
@@ -728,13 +678,13 @@ static inline uint8_t System_Byte_RotateLeftu8i32u8(uint8_t val, int32_t amount)
     return ((val << amount) | (val >> ( (sizeof(uint8_t)*8) - amount)));
 }
 #if !(defined(__SDCC) || defined(__LCC__))
-static inline unsigned __int128 System_UInt128_LeadingZeroCountu128u128(__uint128_t val) {
-    if (val == 0) return sizeof(__uint128_t) * 8; 
-    if ((val>>64) == 0){
-        return (unsigned __int128) System_Numerics_BitOperations_LeadingZeroCountu64i32((uint64_t)(val)) + 64;
+static inline rcl_u128 System_UInt128_LeadingZeroCountu128u128(rcl_u128 val) {
+    if (RCL_128_HI64(val) == 0){
+        if (RCL_128_LO64(val) == 0) return RCL_U128_FROM_U64(128);
+        return RCL_U128_FROM_U64(System_Numerics_BitOperations_LeadingZeroCountu64i32(RCL_128_LO64(val)) + 64);
     }
     else{
-        return (unsigned __int128) System_Numerics_BitOperations_LeadingZeroCountu64i32((uint64_t)(val >> 64));
+        return RCL_U128_FROM_U64(System_Numerics_BitOperations_LeadingZeroCountu64i32(RCL_128_HI64(val)));
     }
 }
 #endif
@@ -780,13 +730,13 @@ static inline int64_t System_Math_Clampi64i64i64i64(int64_t val, int64_t min, in
     }
 }
 
-static inline __int128 System_Int128_Clampi128i128i128i128(__int128 val, __int128 min, __int128 max)
+static inline rcl_i128 System_Int128_Clampi128i128i128i128(rcl_i128 val, rcl_i128 min, rcl_i128 max)
 {
-    if (val > max)
+    if (RCL_I128_GT(val, max))
     {
         return max;
     }
-    else if (val < min)
+    else if (RCL_I128_LT(val, min))
     {
         return min;
     }
@@ -795,7 +745,7 @@ static inline __int128 System_Int128_Clampi128i128i128i128(__int128 val, __int12
         return val;
     }
 }
-#define System_Int128_get_MaxValuei128() (-(((__uint128_t)((__int128_t)(-1L))) >> 1) - 1)
+#define System_Int128_get_MaxValuei128() RCL_I128_C(0x8000000000000000uLL, 0)
 #ifndef __SDCC
 #ifdef MAIN_FILE
 int argc;
