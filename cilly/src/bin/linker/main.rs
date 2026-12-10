@@ -390,20 +390,26 @@ fn main() {
             }
         }),
     );
-    overrides.insert(
-        final_assembly.alloc_string("__cxa_thread_atexit_impl"),
-        Box::new(|_, asm| {
-            let blocks = vec![BasicBlock::new(
-                vec![asm.alloc_root(CILRoot::VoidRet)],
-                0,
-                None,
-            )];
-            MethodImpl::MethodBody {
-                blocks,
-                locals: vec![],
-            }
-        }),
-    );
+    if *C_MODE {
+        // The C library runs what is registered here when the thread ends: this is how the destructors of
+        // thread-locals run.
+        externs.insert("__cxa_thread_atexit_impl", LIBC.clone());
+    } else {
+        overrides.insert(
+            final_assembly.alloc_string("__cxa_thread_atexit_impl"),
+            Box::new(|_, asm| {
+                let blocks = vec![BasicBlock::new(
+                    vec![asm.alloc_root(CILRoot::VoidRet)],
+                    0,
+                    None,
+                )];
+                MethodImpl::MethodBody {
+                    blocks,
+                    locals: vec![],
+                }
+            }),
+        );
+    }
     cilly::builtins::select::generate_int_selects(&mut final_assembly, &mut overrides);
     cilly::builtins::insert_swap_at_generic(&mut final_assembly, &mut overrides);
     cilly::builtins::insert_bounds_check(&mut final_assembly, &mut overrides);
