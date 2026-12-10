@@ -1675,8 +1675,13 @@ impl CExporter {
         if !*NO_DEBUG {
             cmd.arg("-g");
         }
+        // A function called with no declaration in sight returns `int` in C: a pointer it returns loses its upper
+        // half, which shows only once the heap lies above 4 GiB (a thread's own arena does).
+        cmd.arg("-Werror=implicit-function-declaration");
         if Self::is_tcc() {
             // tcc has no sanitizers and no optimisation levels; it needs to be told its thread-locals are real.
+            // Its default is C99, where the C library does not declare `aligned_alloc`.
+            cmd.arg("-std=c11");
             cmd.arg("-pthread");
             if Self::native_tls() {
                 cmd.arg("-DRCL_NATIVE_TLS");
