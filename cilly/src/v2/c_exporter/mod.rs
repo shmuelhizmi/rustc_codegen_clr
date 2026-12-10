@@ -373,14 +373,14 @@ impl CExporter {
                     if !hashable_f32.0.is_nan() {
                         format!("{:?}f", hashable_f32.0)
                     } else {
-                        "NAN".into()
+                        format!("rcl_f32_from_bits(0x{:x}u)", hashable_f32.0.to_bits())
                     }
                 }
                 Const::F64(hashable_f64) => {
                     if !hashable_f64.0.is_nan() {
                         format!("{:?}", hashable_f64.0)
                     } else {
-                        "NAN".into()
+                        format!("rcl_f64_from_bits(0x{:x}uLL)", hashable_f64.0.to_bits())
                     }
                 }
                 Const::Null(class_ref_idx) => todo!(),
@@ -427,14 +427,14 @@ impl CExporter {
                     if !hashable_f32.0.is_nan() {
                         format!("{:?}f", hashable_f32.0)
                     } else {
-                        "NAN".into()
+                        format!("rcl_f32_from_bits(0x{:x}u)", hashable_f32.0.to_bits())
                     }
                 }
                 Const::F64(hashable_f64) => {
                     if !hashable_f64.0.is_nan() {
                         format!("{:?}", hashable_f64.0)
                     } else {
-                        "NAN".into()
+                        format!("rcl_f64_from_bits(0x{:x}uLL)", hashable_f64.0.to_bits())
                     }
                 }
                 Const::Null(class_ref_idx) => todo!(),

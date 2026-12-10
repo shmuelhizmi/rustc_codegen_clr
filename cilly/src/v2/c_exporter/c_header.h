@@ -797,6 +797,10 @@ TYPEDEF_SIMDVECS_TYPE(double, f64)
 
 static const float inff = 1.0 / 0.0;
 static const double inf = 1.0 / 0.0;
+/* A float from its bits. A NaN constant is written this way: `NAN` or `0.0 / 0.0` gives whichever NaN the
+   compiler or the processor makes, and Rust's constant has one sign and one payload. */
+static inline float rcl_f32_from_bits(uint32_t bits){float val; memcpy(&val, &bits, sizeof(val)); return val;}
+static inline double rcl_f64_from_bits(uint64_t bits){double val; memcpy(&val, &bits, sizeof(val)); return val;}
 int fcntl(int fd, int op, ...);
 long syscall(long number, ...);
 #ifndef __SDCC
