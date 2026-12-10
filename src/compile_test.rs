@@ -6,9 +6,10 @@ pub fn test_dotnet_executable(file_path: &str, test_dir: &str) -> String {
     if *crate::config::DRY_RUN {
         return String::new();
     }
+    // A C-mode test runs a native executable, so it needs no .NET runtime.
     #[cfg(not(target_os = "windows"))]
     assert!(
-        (*IS_DOTNET_PRESENT || *IS_MONO_PRESENT),
+        (*crate::config::C_MODE || *IS_DOTNET_PRESENT || *IS_MONO_PRESENT),
         "You must have the dotnet runtime installed to run tests."
     );
     let exec_path = &format!("{file_path}.exe");
