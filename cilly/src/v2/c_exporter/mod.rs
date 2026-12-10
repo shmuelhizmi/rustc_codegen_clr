@@ -1670,7 +1670,9 @@ impl CExporter {
         let mut c_out = std::io::BufWriter::new(std::fs::File::create(c_path)?);
         println!("Exporting {c_path:?}");
 
+        let phase = std::time::Instant::now();
         self.export_to_write(asm, &mut c_out, lib, extrn)?;
+        crate::utilis::record_timing("write_c", phase);
         println!("Exported {c_path:?}");
         // Needed to ensure the IL file is valid!
         c_out.flush().unwrap();
@@ -1720,7 +1722,9 @@ impl CExporter {
             cmd.arg("-std=c89");
         }
         println!("Compiling {c_path:?} with {cmd:?}");
+        let phase = std::time::Instant::now();
         let out = cmd.output().unwrap();
+        crate::utilis::record_timing("compile_c", phase);
         println!("Compiled {c_path:?}");
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);

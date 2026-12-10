@@ -214,7 +214,10 @@ fn main() {
 
     // Load assemblies from files
 
+    let phase = std::time::Instant::now();
     let (mut final_assembly, _) = load::load_assemblies(to_link.as_slice(), ar_to_link.as_slice());
+    cilly::utilis::record_timing("load", phase);
+    let phase = std::time::Instant::now();
     /*
        {
            let msg = final_assembly.alloc_string("Starting constant initialization");
@@ -506,6 +509,8 @@ fn main() {
     final_assembly.patch_missing_methods(&externs, &modifies_errno, &overrides);
 
     add_mandatory_statics(&mut final_assembly);
+    cilly::utilis::record_timing("builtins", phase);
+    let phase = std::time::Instant::now();
 
     if *DEAD_CODE_ELIMINATION {
         println!("Eliminating dead code");
@@ -515,9 +520,12 @@ fn main() {
     final_assembly.opt(&mut fuel);
     final_assembly.eliminate_dead_code();
     final_assembly.fix_aligement();
+    cilly::utilis::record_timing("optimise", phase);
+    let phase = std::time::Instant::now();
     final_assembly
         .save_tmp(&mut std::fs::File::create(path.with_extension("cilly2")).unwrap())
         .unwrap();
+    cilly::utilis::record_timing("save", phase);
     let libs = extract_libs(args);
     let dirs = extract_dirs(args);
     if *FORCE_FAIL {

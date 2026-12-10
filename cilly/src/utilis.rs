@@ -405,3 +405,19 @@ fn test_escape_name() {
         "SomeFunnyType_lt__lsbra_Inner_rsbra__gt_"
     );
 }
+
+/// Appends how long a phase took to the file `RCL_TIMINGS` names, when it is set: one `<phase> <milliseconds>`
+/// line. The linker and the C exporter record their phases with it.
+pub fn record_timing(phase: &str, start: std::time::Instant) {
+    use std::io::Write;
+    let Ok(path) = std::env::var("RCL_TIMINGS") else {
+        return;
+    };
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{phase} {}", start.elapsed().as_millis());
+    }
+}
