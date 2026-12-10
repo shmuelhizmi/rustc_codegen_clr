@@ -25,7 +25,7 @@ use rustc_middle::{
     mir::{Operand, Place},
     ty::{GenericArg, Instance, Ty, TyKind},
 };
-use rustc_span::source_map::Spanned;
+use rustc_span::Spanned;
 fn argc_from_fn_name(function_name: &str, prefix: &str) -> u32 {
     let argc_start = function_name.find(prefix).unwrap() + (prefix.len());
     let argc_end = argc_start + function_name[argc_start..].find('_').unwrap();
@@ -599,7 +599,7 @@ pub fn call_inner<'tcx>(
     //assert_eq!(args.len(),signature.inputs().len(),"CALL SIGNATURE ARG COUNT MISMATCH!");
     let is_void = matches!(signature.output(), cilly::Type::Void);
     //rustc_middle::ty::print::with_no_trimmed_paths! {call.push(CILOp::Comment(format!("Calling {instance:?}").into()))};
-    if let InstanceKind::DropGlue(_def, None) = instance.def {
+    if let InstanceKind::Shim(rustc_middle::ty::ShimKind::DropGlue(_def, None)) = instance.def {
         return vec![V1Root::Nop];
     }
     let call_site = MethodRef::new(
@@ -631,7 +631,7 @@ pub fn call<'tcx>(
 ) -> Vec<V1Root> {
     let fn_type = ctx.monomorphize(fn_type);
     let instance = if let TyKind::FnDef(def_id, subst_ref) = fn_type.kind() {
-        let subst = ctx.monomorphize(*subst_ref);
+        let subst = ctx.monomorphize(subst_ref.no_bound_vars().unwrap());
         let env = rustc_middle::ty::TypingEnv::fully_monomorphized();
         let Some(instance) =
             Instance::try_resolve(ctx.tcx(), env, *def_id, subst).expect("Invalid function def")

@@ -108,7 +108,6 @@ pub fn handle_statement<'tcx>(
         }
         .into()],
         //Since deinitialization writes "uninint" bytes to the place, it is safe to write nothing here. "uninit" bytes can be anything, so they can be what was there previously too.
-        StatementKind::Deinit(_) => vec![],
         //TODO: consider adding some .NET specific coverage info(Is that even possible?).
         StatementKind::Coverage(_) => vec![],
         // A no-op in non-const scenarions, so safe to do nothing.
@@ -116,7 +115,6 @@ pub fn handle_statement<'tcx>(
         // A no-op does nothing, so safe to do... nothing.
         StatementKind::Nop => vec![],
         // This is related to stacked borrow. TODO:consider emmiting info that would prevent wrong optimizations here.
-        StatementKind::Retag(_, _) => vec![],
         // A no-op at runtime.
         StatementKind::AscribeUserType(_, _) => vec![],
     }

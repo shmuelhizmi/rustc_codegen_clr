@@ -591,7 +591,7 @@ fn struct_<'tcx>(
         .zip(explicit_offset_iter)
     {
         let name = escape_field_name(&field.name.to_string());
-        let field_type = get_type(ctx.monomorphize(field.ty(ctx.tcx(), subst)), ctx);
+        let field_type = get_type(ctx.monomorphize(field.ty(ctx.tcx(), subst).skip_norm_wip()), ctx);
         if field_type == Type::Void {
             continue;
         }
@@ -704,7 +704,7 @@ fn enum_<'tcx>(
                 "{variant_name}_{fname}",
                 fname = escape_field_name(&field.name.to_string())
             );
-            let field_ty = get_type(field.ty(ctx.tcx(), subst), ctx);
+            let field_ty = get_type(ctx.monomorphize(field.ty(ctx.tcx(), subst).skip_norm_wip()), ctx);
             if field_ty == Type::Void {
                 continue;
             }
@@ -759,7 +759,7 @@ fn union_<'tcx>(
         .zip(FieldOffsetIterator::fields((*layout.layout.0).clone()))
     {
         let field_name = escape_field_name(&field.name.to_string());
-        let field_ty = ctx.monomorphize(field.ty(ctx.tcx(), subst));
+        let field_ty = ctx.monomorphize(field.ty(ctx.tcx(), subst).skip_norm_wip());
         let field_type = get_type(field_ty, ctx);
         if field_type == Type::Void {
             continue;

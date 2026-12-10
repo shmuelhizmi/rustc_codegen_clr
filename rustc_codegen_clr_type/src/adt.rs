@@ -129,6 +129,7 @@ fn primitive_to_type(primitive: rustc_abi::Primitive, asm: &mut Assembly) -> Typ
         Primitive::Float(rustc_abi::Float::F16) => Type::Float(Float::F16),
         Primitive::Float(rustc_abi::Float::F32) => Type::Float(Float::F32),
         Primitive::Float(rustc_abi::Float::F64) => Type::Float(Float::F64),
+        Primitive::Float(rustc_abi::Float::F16B) => todo!("No support for bfloat16 yet!"),
         Primitive::Float(rustc_abi::Float::F128) => todo!("No support for 128 bit floats yet!"),
         Primitive::Pointer(_) => asm.nptr(Type::Void),
     }
@@ -139,7 +140,7 @@ pub fn get_variant_at_index(
 ) -> LayoutData<FieldIdx, rustc_abi::VariantIdx> {
     match layout.variants {
         Variants::Single { .. } => layout,
-        Variants::Multiple { variants, .. } => variants[variant_index].clone(),
+        Variants::Multiple { .. } => LayoutData::for_variant(&layout, variant_index),
         Variants::Empty => todo!("Empty variants have no variants."),
     }
 }
@@ -165,7 +166,7 @@ pub fn enum_field_descriptor<'tcx>(
         "{variant_name}_{fname}",
         fname = crate::r#type::escape_field_name(&field.name.to_string())
     ));
-    let field_ty = field.ty(ctx.tcx(), subst);
+    let field_ty = field.ty(ctx.tcx(), subst).skip_norm_wip();
     let field_ty = ctx.monomorphize(field_ty);
     let field_ty = ctx.type_from_cache(field_ty);
     let owner_ty = ctx
@@ -212,20 +213,15 @@ pub fn field_descrptor<'tcx>(
             field_type,
         ));
     } else if let TyKind::Coroutine(_, args) = owner_ty.kind() {
-        let coroutine = args.as_coroutine().witness();
-        let TyKind::CoroutineWitness(_, fields) = coroutine.kind() else {
-            panic!("corutine witness is not CoroutineWitness.");
-        };
-        let field_type = fields
+        // Outside of a variant, the fields of a coroutine are its upvars.
+        let field_type = args
+            .as_coroutine()
+            .upvar_tys()
             .iter()
             .nth(field_idx as usize)
             .expect("Could not find coroutine fields!");
         let field_type = ctx.monomorphize(field_type);
-        let field_type = ctx.type_from_cache(
-            field_type
-                .as_type()
-                .expect("Non type args in coroutine witness."),
-        );
+        let field_type = ctx.type_from_cache(field_type);
         let owner_ty = ctx.monomorphize(owner_ty);
         let owner_type = ctx.type_from_cache(owner_ty);
         let field_name = ctx.alloc_string(format!("f_{field_idx}"));
@@ -241,7 +237,7 @@ pub fn field_descrptor<'tcx>(
         .nth(field_idx as usize)
         .expect("No field with provided index!");
     let field_name = crate::r#type::escape_field_name(&field.name.to_string());
-    let field_ty = field.ty(ctx.tcx(), subst);
+    let field_ty = field.ty(ctx.tcx(), subst).skip_norm_wip();
     let field_ty = ctx.monomorphize(field_ty);
     let field_ty = ctx.type_from_cache(field_ty);
     let owner_ty = ctx

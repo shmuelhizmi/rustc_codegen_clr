@@ -5,6 +5,7 @@ use cilly::{
 };
 use rustc_codegen_clr_ctx::MethodCompileCtx;
 use rustc_middle::ty::Const;
+use rustc_middle::ty::consts::ConstExt;
 use rustc_middle::ty::List;
 use rustc_middle::ty::{
     AdtDef, ConstKind, EarlyBinder, GenericArg, Instance, PseudoCanonicalInput, Ty, TyCtxt, TyKind,
@@ -129,8 +130,7 @@ pub fn garag_to_usize<'tcx>(garg: GenericArg<'tcx>, _ctx: TyCtxt<'tcx>) -> u64 {
     match kind {
         ConstKind::Value(val) => {
             let scalar = val
-                .valtree
-                .try_to_scalar_int()
+                .try_to_leaf()
                 .expect("String const did not contain valid scalar!");
             let ty = val.ty;
             assert!(
@@ -177,7 +177,7 @@ pub fn is_fat_ptr<'tcx>(
     let abi = layout.0.0.backend_repr;
     match abi {
         BackendRepr::Scalar(_) => false,
-        BackendRepr::ScalarPair(_, _) => true,
+        BackendRepr::ScalarPair { .. } => true,
         _ => panic!("Unexpected abi of pointer to {ptr_type:?}. The ABI was:{abi:?}"),
     }
 }
@@ -279,7 +279,6 @@ pub fn try_resolve_const_size(size: Const) -> Result<usize, &'static str> {
         None => Err("Can't resolve scalar array size!"),
     }?;
     let value = value
-        .valtree
         .try_to_scalar()
         .unwrap()
         .to_u64()

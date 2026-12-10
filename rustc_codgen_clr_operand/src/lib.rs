@@ -25,6 +25,10 @@ pub fn handle_operand<'tcx>(
     match operand {
         Operand::Copy(place) | Operand::Move(place) => place_get(place, ctx),
         Operand::Constant(const_val) => crate::constant::handle_constant(const_val, ctx),
+        Operand::RuntimeChecks(checks) => {
+            let checked = checks.value(ctx.tcx().sess);
+            V1Node::V2(ctx.alloc_node(cilly::Const::Bool(checked)))
+        }
     }
 }
 pub fn operand_address<'tcx>(
@@ -33,9 +37,9 @@ pub fn operand_address<'tcx>(
 ) -> V1Node {
     match operand {
         Operand::Copy(place) | Operand::Move(place) => place_address(place, ctx),
-        Operand::Constant(const_val) => {
+        Operand::Constant(_) | Operand::RuntimeChecks(_) => {
             let local_type = ctx.type_from_cache(operand.ty(ctx.body(), ctx.tcx()));
-            let constant = crate::constant::handle_constant(const_val, ctx);
+            let constant = handle_operand(operand, ctx);
             let ptr = V1Node::stack_addr(constant, ctx.alloc_type(local_type), ctx);
             V1Node::LdObj {
                 ptr: Box::new(ptr),
@@ -47,7 +51,7 @@ pub fn operand_address<'tcx>(
 /// Checks if this operand is uninitialzed, and assigements using it can safely be skipped.
 pub fn is_uninit<'tcx>(operand: &Operand<'tcx>, ctx: &mut MethodCompileCtx<'tcx, '_>) -> bool {
     match operand {
-        Operand::Copy(_) | Operand::Move(_) => false,
+        Operand::Copy(_) | Operand::Move(_) | Operand::RuntimeChecks(_) => false,
         Operand::Constant(const_val) => {
             let constant = const_val.const_;
             let constant = ctx.monomorphize(constant);
@@ -64,7 +68,8 @@ pub fn is_uninit<'tcx>(operand: &Operand<'tcx>, ctx: &mut MethodCompileCtx<'tcx,
                     // ZeroSized has no data, so I guess it has no initialized data, so assiments using it could propably be safely skipped.
                     true
                 }
-                ConstValue::Slice { data, .. } => {
+                ConstValue::Slice { alloc_id, .. } => {
+                    let data = ctx.tcx().global_alloc(alloc_id).unwrap_memory();
                     let mask = data.inner().init_mask();
                     let mut chunks =
                         mask.range_as_init_chunks(rustc_const_eval::interpret::AllocRange {
@@ -108,7 +113,7 @@ pub fn is_uninit<'tcx>(operand: &Operand<'tcx>, ctx: &mut MethodCompileCtx<'tcx,
 pub fn is_const_zero<'tcx>(operand: &Operand<'tcx>, ctx: &mut MethodCompileCtx<'tcx, '_>) -> bool {
     match operand {
         // Copy / Moves are not constants.
-        Operand::Copy(_) | Operand::Move(_) => false,
+        Operand::Copy(_) | Operand::Move(_) | Operand::RuntimeChecks(_) => false,
         Operand::Constant(const_val) => {
             let constant = const_val.const_;
             let constant = ctx.monomorphize(constant);

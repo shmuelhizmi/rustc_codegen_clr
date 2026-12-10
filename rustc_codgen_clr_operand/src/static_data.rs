@@ -75,6 +75,7 @@ fn alloc_default_type(alloc_id: u64, ctx: &mut MethodCompileCtx<'_, '_>) -> Type
         GlobalAlloc::Function { .. } => {
             todo!()
         }
+        GlobalAlloc::TypeId { .. } => unreachable!("a type id's allocation has no bytes"),
     };
     // The bounds are inclusive: an allocation aligned to 8 is held by `u64`s, and only a larger one is not.
     let tpe = match alloc.0.0.align.bytes() {
@@ -142,6 +143,7 @@ pub fn add_allocation(
             return (ctx.load_static(field_desc));
             //todo!("Function/Vtable allocation.");
         }
+        GlobalAlloc::TypeId { .. } => unreachable!("a type id's allocation has no bytes"),
     };
 
     let const_allocation = const_allocation.inner();
@@ -323,6 +325,8 @@ fn allocation_initializer_method(
                     )
                     .into(),
                 );
+            } else if let GlobalAlloc::TypeId { .. } = reloc_target_alloc {
+                // The bytes at this offset are the hash already: only the provenance is dropped.
             } else {
                 let tpe = alloc_default_type(prov.alloc_id().0.into(), ctx);
                 let tpe = ctx.alloc_type(tpe);

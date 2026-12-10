@@ -42,7 +42,7 @@ pub fn interpret<'tcx>(
                         Rvalue::Use(src) => src,
                         Rvalue::Cast(
                             rustc_middle::mir::CastKind::PointerCoercion(
-                                rustc_middle::ty::adjustment::PointerCoercion::ReifyFnPointer,
+                                rustc_middle::ty::adjustment::PointerCoercion::ReifyFnPointer(_),
                             ),
                             _,
                             _,

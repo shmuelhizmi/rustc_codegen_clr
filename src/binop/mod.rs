@@ -12,7 +12,7 @@ use cmp::{eq_unchecked, gt_unchecked, lt_unchecked, ne_unchecked};
 use rustc_codegen_clr_type::{utilis::instance_try_resolve, GetTypeExt};
 
 use rustc_codgen_clr_operand::handle_operand;
-use rustc_hir::lang_items::LangItem;
+use rustc_hir::attrs::lang_items::LangItem;
 use rustc_middle::{
     mir::{BinOp, Operand},
     ty::{FloatTy, IntTy, List, Ty, TyKind, UintTy},

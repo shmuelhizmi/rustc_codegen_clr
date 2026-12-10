@@ -58,7 +58,8 @@ impl CallInfo {
             | TargetAbi::Cdecl { unwind: _ }
             | TargetAbi::Rust
             | TargetAbi::RustCold
-            | TargetAbi::Unadjusted
+            | TargetAbi::LlvmIntrinsic
+            | TargetAbi::System { unwind: _ }
             | TargetAbi::SysV64 { unwind: _ } => false,
 
             TargetAbi::RustCall => true, /*Err(CodegenError::FunctionABIUnsuported(

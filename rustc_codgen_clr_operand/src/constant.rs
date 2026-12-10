@@ -107,7 +107,8 @@ fn const_slice_backer_type<'tcx>(
                 "DSTs in slice constants must have exactly one field!"
             );
             let fld = def.all_fields().next().unwrap();
-            return const_slice_backer_type(fld.ty(ctx.tcx(), generics), ctx, alloc_id, meta);
+            let fld = ctx.monomorphize(fld.ty(ctx.tcx(), generics).skip_norm_wip());
+            return const_slice_backer_type(fld, ctx, alloc_id, meta);
         }
         TyKind::Slice(elem) => ctx.type_from_cache(*elem),
         _ => todo!("Unhandled const {const_ty:?}"),
@@ -120,7 +121,7 @@ fn const_slice_backer_type<'tcx>(
     Type::ClassRef(arr_tpe)
 }
 pub fn load_const_value<'tcx>(
-    const_val: ConstValue<'tcx>,
+    const_val: ConstValue,
     const_ty: Ty<'tcx>,
     ctx: &mut MethodCompileCtx<'tcx, '_>,
 ) -> V1Node {
@@ -135,11 +136,11 @@ pub fn load_const_value<'tcx>(
             let tpe = ctx.type_from_cache(tpe);
             V1Node::uninit_val(tpe, ctx)
         }
-        ConstValue::Slice { data, meta } => {
+        ConstValue::Slice { alloc_id, meta } => {
             let slice_type = ctx.type_from_cache(const_ty);
             let slice_dotnet = slice_type.as_class_ref().expect("Slice type invalid!");
 
-            let alloc_id = ctx.tcx().reserve_and_set_memory_alloc(data);
+            let data = ctx.tcx().global_alloc(alloc_id).unwrap_memory();
 
             let ptr = if meta == 0 {
                 ctx.alloc_node(Const::USize(1 << 30))
@@ -166,14 +167,14 @@ pub fn load_const_value<'tcx>(
     }
 }
 pub fn static_ty<'tcx>(def_id: DefId, tcx: TyCtxt<'tcx>) -> Ty<'tcx> {
-    tcx.type_of(def_id).instantiate_identity()
+    tcx.type_of(def_id).instantiate_identity().skip_norm_wip()
 }
 fn load_scalar_ptr(
     ctx: &mut MethodCompileCtx<'_, '_>,
     ptr: rustc_middle::mir::interpret::Pointer,
     tpe: Interned<Type>,
 ) -> Interned<CILNode> {
-    let (alloc_id, offset) = ptr.into_parts();
+    let (alloc_id, offset) = ptr.prov_and_relative_offset();
     let global_alloc = ctx.tcx().global_alloc(alloc_id.alloc_id());
     let u8_ptr = ctx.nptr(Type::Int(Int::U8));
     let u8_ptr_ptr = ctx.nptr(u8_ptr);
@@ -255,6 +256,8 @@ fn load_scalar_ptr(
             );
             CILNode::LdFtn(ctx.alloc_methodref(mref)).into_idx(ctx)
         }
+        // The offset holds the bytes of the hash: only the provenance is dropped.
+        GlobalAlloc::TypeId { .. } => ctx.alloc_node(Const::USize(offset.bytes())),
         GlobalAlloc::VTable(_, _) => {
             let (ty, polyref) = global_alloc.unwrap_vtable();
             get_vtable(

@@ -95,7 +95,6 @@ extern crate rustc_span;
 extern crate rustc_symbol_mangling;
 extern crate rustc_target;
 extern crate rustc_ty_utils;
-extern crate stable_mir;
 pub use rustc_codegen_clr_place::*;
 // Modules
 /// Code handling the creation of aggreate values (Arrays, enums,structs,tuples,etc.)
@@ -141,7 +140,6 @@ mod utilis;
 pub mod config;
 mod unsize;
 // rustc functions used here.
-use crate::rustc_middle::dep_graph::DepContext;
 use cilly::{
     Assembly,
     {cilnode::MethodKind, MethodRef},
@@ -150,19 +148,17 @@ use rustc_codegen_clr_ctx::MethodCompileCtx;
 use rustc_codegen_ssa::{
     back::archive::{ArArchiveBuilder, ArchiveBuilder, ArchiveBuilderBuilder},
     traits::CodegenBackend,
-    CodegenResults, CompiledModule, CrateInfo, ModuleKind,
+    CompiledModule, CompiledModules, CrateInfo, ModuleKind,
 };
 
-use rustc_data_structures::fx::FxIndexMap;
+use rustc_data_structures::unord::UnordSet;
 use rustc_metadata::EncodedMetadata;
-use rustc_middle::{
-    dep_graph::{WorkProduct, WorkProductId},
-    ty::TyCtxt,
-};
+use rustc_middle::{dep_graph::WorkProductMap, ty::TyCtxt};
 use rustc_session::{
     config::{OutputFilenames, OutputType},
-    Session,
+    EarlySession, IncrCompSession, Session,
 };
+use rustc_target::spec::{Arch, Os};
 
 use std::{any::Any, path::Path};
 /// Immutable string - used to save a bit of memory on storage.
@@ -173,29 +169,18 @@ pub type AString = std::sync::Arc<Box<str>>;
 /// An instance of the codegen.
 struct MyBackend;
 impl CodegenBackend for MyBackend {
-    fn locale_resource(&self) -> &'static str {
-        ""
+    fn name(&self) -> &'static str {
+        "clr"
+    }
+    fn target_cpu(&self, sess: &Session) -> String {
+        sess.target.cpu.to_string()
     }
     /// Compiles a crate, and returns its in-memory representaion as a .NET assembly.
-    fn codegen_crate<'a>(
-        &self,
-        tcx: TyCtxt<'_>,
-        metadata: EncodedMetadata,
-        need_metadata_module: bool,
-    ) -> Box<dyn Any> {
+    fn codegen_crate<'a>(&self, tcx: TyCtxt<'_>) -> Box<dyn Any> {
         let cgus = tcx.collect_and_partition_mono_items(());
 
         let mut asm = Assembly::default();
         asm.set_crate_salt(tcx.stable_crate_id(rustc_span::def_id::LOCAL_CRATE).as_u64());
-        if need_metadata_module {
-            use std::io::Write;
-            let mut packed_metadata = rustc_metadata::METADATA_HEADER.to_vec();
-            packed_metadata
-                .write_all(&(metadata.full().len() as u64).to_le_bytes())
-                .unwrap();
-            packed_metadata.extend(metadata.full());
-            asm.add_section(".rustc", packed_metadata);
-        }
         let _ = cilly::utilis::get_environ(&mut asm);
 
         for cgu in cgus.codegen_units {
@@ -230,56 +215,32 @@ impl CodegenBackend for MyBackend {
 
             cilly::entrypoint::wrapper(cs, &mut asm);
         }
-
-        let ffi_compile_timer = tcx
-            .profiler()
-            .generic_activity("insert .NET FFI functions/types");
-        //builtin::insert_ffi_functions(&mut asm, tcx);
-        drop(ffi_compile_timer);
-        let name: IString = cgus
-            .codegen_units
-            .iter()
-            .next()
-            .unwrap()
-            .name()
-            .to_string()
-            .into();
-
-        Box::new((name, asm, metadata, CrateInfo::new(tcx, "clr".to_string())))
+        Box::new(asm)
     }
 
-    fn target_config(&self, sess: &Session) -> rustc_codegen_ssa::TargetConfig {
+    fn target_config(&self, sess: &EarlySession) -> rustc_codegen_ssa::TargetConfig {
         use rustc_span::sym;
         // FIXME return the actually used target features. this is necessary for #[cfg(target_feature)]
-        let target_features = if sess.target.arch == "x86_64" && sess.target.os != "none" {
+        let target_features = match sess.target.arch {
             // x86_64 mandates SSE2 support and rustc requires the x87 feature to be enabled
-            vec![
-                sym::fsxr,
-                sym::sse,
-                //sym::sse2,
-                rustc_span::Symbol::intern("x87"),
-            ]
-        } else if sess.target.arch == "aarch64" {
-            match &*sess.target.os {
-                "none" => vec![],
+            Arch::X86_64 if sess.target.os != Os::None => {
+                vec![sym::fxsr, sym::sse, rustc_span::Symbol::intern("x87")]
+            }
+            Arch::AArch64 => match &sess.target.os {
+                Os::None => vec![],
                 // On macOS the aes, sha2 and sha3 features are enabled by default and ring
                 // fails to compile on macOS when they are not present.
-                "macos" => vec![sym::neon, sym::aes, sym::sha2, sym::sha3],
+                Os::MacOs => vec![sym::neon, sym::aes, sym::sha2, sym::sha3],
                 // AArch64 mandates Neon support
                 _ => vec![sym::neon],
-            }
-        } else {
-            vec![]
+            },
+            _ => vec![],
         };
-        // FIXME do `unstable_target_features` properly
-        let unstable_target_features = target_features.clone();
-
         rustc_codegen_ssa::TargetConfig {
-            target_features,
-            unstable_target_features,
-            // Cranelift does not yet support f16 or f128
+            internal_target_features: UnordSet::from_iter(target_features),
             has_reliable_f16: false,
             has_reliable_f16_math: false,
+            has_reliable_f16b: false,
             has_reliable_f128: false,
             has_reliable_f128_math: false,
         }
@@ -289,16 +250,17 @@ impl CodegenBackend for MyBackend {
         &self,
         ongoing_codegen: Box<dyn Any>,
         _sess: &Session,
+        _incr_comp_session: Option<&IncrCompSession>,
         outputs: &OutputFilenames,
-    ) -> (CodegenResults, FxIndexMap<WorkProductId, WorkProduct>) {
+        _crate_info: &CrateInfo,
+    ) -> (CompiledModules, WorkProductMap) {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             use std::io::Write;
-            let (_asm_name, asm, metadata, crate_info) = *ongoing_codegen
-                .downcast::<(IString, Assembly, EncodedMetadata, CrateInfo)>()
+            let asm = *ongoing_codegen
+                .downcast::<Assembly>()
                 .expect("in join_codegen: ongoing_codegen is not an Assembly");
             let asm_name = "";
-            let serialized_asm_path =
-                outputs.temp_path_for_cgu(OutputType::Bitcode, asm_name, None);
+            let serialized_asm_path = outputs.temp_path_for_cgu(OutputType::Bitcode, asm_name);
             //std::fs::create_dir_all(&serialized_asm_path).expect("Could not create the directory temporary files are supposed to be in.");
 
             let mut asm_out = std::fs::File::create(&serialized_asm_path).expect(
@@ -316,27 +278,39 @@ impl CodegenBackend for MyBackend {
                 name: asm_name.into(),
                 kind: ModuleKind::Regular,
                 object: Some(serialized_asm_path),
+                global_asm_object: None,
                 bytecode: None,
                 dwarf_object: None,
                 llvm_ir: None,
                 assembly: None,
-                links_from_incr_cache: Vec::new(),
             }];
-            let codegen_results = CodegenResults {
+            let compiled_modules = CompiledModules {
                 modules,
                 allocator_module: None,
-                metadata_module: None,
-                metadata,
-                crate_info,
             };
-            (codegen_results, FxIndexMap::default())
+            (compiled_modules, WorkProductMap::default())
         }))
         .expect("Could not join_codegen")
     }
     /// Collects all the files emmited by the codegen for a specific crate, and turns them into a .rlib file containg the serialized assembly IR and metadata.
-    fn link(&self, sess: &Session, codegen_results: CodegenResults, outputs: &OutputFilenames) {
+    fn link(
+        &self,
+        sess: &Session,
+        compiled_modules: CompiledModules,
+        crate_info: CrateInfo,
+        metadata: EncodedMetadata,
+        outputs: &OutputFilenames,
+    ) {
         use rustc_codegen_ssa::back::link::link_binary;
-        link_binary(sess, &RlibArchiveBuilder, codegen_results, outputs);
+        link_binary(
+            sess,
+            &RlibArchiveBuilder,
+            compiled_modules,
+            crate_info,
+            metadata,
+            outputs,
+            self.name(),
+        );
     }
 }
 // Inspired by cranelifts glue code. Is responsible for turing the files produced by teh backend into

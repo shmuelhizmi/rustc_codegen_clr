@@ -1,3 +1,4 @@
+use rustc_middle::ty::consts::ConstExt;
 use crate::{
     assembly::MethodCompileCtx,
     utilis::{adt::get_discr, compiletime_sizeof},
@@ -21,7 +22,7 @@ use rustc_codgen_clr_operand::{
     handle_operand, is_const_zero, is_uninit, operand_address, static_data::add_allocation,
 };
 use rustc_middle::{
-    mir::{CastKind, NullOp, Operand, Place, Rvalue},
+    mir::{CastKind, Operand, Place, Rvalue},
     ty::{adjustment::PointerCoercion, GenericArgs, Instance, InstanceKind, Ty, TyKind},
 };
 macro_rules! cast {
@@ -41,7 +42,7 @@ macro_rules! cast {
 }
 pub fn is_rvalue_unint<'tcx>(rvalue: &Rvalue<'tcx>, ctx: &mut MethodCompileCtx<'tcx, '_>) -> bool {
     match rvalue {
-        Rvalue::Repeat(operand, _) | Rvalue::Use(operand) => is_uninit(operand, ctx),
+        Rvalue::Repeat(operand, _) | Rvalue::Use(operand, _) => is_uninit(operand, ctx),
         /* TODO: before enabling this, check if the aggregate is an enum, and if so, check if it has a discriminant.
         Rvalue::Aggregate(_, field_index) => field_index
         .iter()
@@ -54,7 +55,7 @@ pub fn is_rvalue_const_0<'tcx>(
     ctx: &mut MethodCompileCtx<'tcx, '_>,
 ) -> bool {
     match rvalue {
-        Rvalue::Repeat(operand, _) | Rvalue::Use(operand) => is_const_zero(operand, ctx),
+        Rvalue::Repeat(operand, _) | Rvalue::Use(operand, _) => is_const_zero(operand, ctx),
         _ => false,
     }
 }
@@ -64,31 +65,7 @@ pub fn handle_rvalue<'tcx>(
     ctx: &mut MethodCompileCtx<'tcx, '_>,
 ) -> (Vec<V1Root>, V1Node) {
     match rvalue {
-        Rvalue::Len(operand) => {
-            let ty = ctx.monomorphize(operand.ty(ctx.body(), ctx.tcx()));
-            match ty.ty.kind() {
-                TyKind::Slice(inner) => {
-                    let slice_tpe = fat_ptr_to(*inner, ctx);
-                    let descriptor = FieldDesc::new(
-                        slice_tpe,
-                        ctx.alloc_string(crate::METADATA),
-                        cilly::Type::Int(Int::USize),
-                    );
-                    let addr = place_address_raw(operand, ctx);
-                    assert!(
-                        !matches!(addr, V1Node::LDLoc(_)),
-                        "improper addr {addr:?}. operand:{operand:?}"
-                    );
-                    (vec![], ld_field!(addr, ctx.alloc_field(descriptor)))
-                }
-                TyKind::Array(_ty, length) => {
-                    let len = try_resolve_const_size(ctx.monomorphize(*length)).unwrap();
-                    (vec![], V1Node::V2(ctx.alloc_node(Const::USize(len as u64))))
-                }
-                _ => todo!("Get length of type {ty:?}"),
-            }
-        }
-        Rvalue::Use(operand) => (vec![], handle_operand(operand, ctx)),
+        Rvalue::Use(operand, _) => (vec![], handle_operand(operand, ctx)),
         // TODO: check the exact semantics of `WrapUnsafeBinder` once it has some documentation.
         Rvalue::WrapUnsafeBinder(operand, _unknown_ty) => (vec![], handle_operand(operand, ctx)),
         Rvalue::CopyForDeref(place) => (vec![], place_get(place, ctx)),
@@ -130,42 +107,6 @@ pub fn handle_rvalue<'tcx>(
             vec![],
             cast!(ctx, operand, target, crate::casts::int_to_float, ctx),
         ),
-        Rvalue::NullaryOp(op, ty) => match op {
-            NullOp::SizeOf => {
-                let ty = ctx.type_from_cache(ctx.monomorphize(*ty));
-                if ty == Type::Void {
-                    let val = ctx.alloc_node(Const::USize(0));
-                    (vec![], V1Node::V2(val))
-                } else {
-                    let val = size_of!(ty)(ctx);
-                    (vec![], conv_usize!(V1Node::V2(val)))
-                }
-            }
-            NullOp::AlignOf => {
-                let algin = rustc_codegen_clr_type::align_of(ctx.monomorphize(*ty), ctx.tcx());
-                (vec![], V1Node::V2(ctx.alloc_node(Const::USize(algin))))
-            }
-            NullOp::OffsetOf(fields) => {
-                let layout = ctx.layout_of(*ty);
-                let offset = ctx
-                    .tcx()
-                    .offset_of_subfield(
-                        rustc_middle::ty::TypingEnv::fully_monomorphized(),
-                        layout,
-                        fields.iter(),
-                    )
-                    .bytes();
-                (vec![], V1Node::V2(ctx.alloc_node(Const::USize(offset))))
-            }
-            rustc_middle::mir::NullOp::UbChecks => {
-                let ub_checks = ctx.tcx().sess.ub_checks();
-                (vec![], V1Node::V2(ctx.alloc_node(ub_checks)))
-            }
-            rustc_middle::mir::NullOp::ContractChecks => {
-                let cc_checks = ctx.tcx().sess.contract_checks();
-                (vec![], V1Node::V2(ctx.alloc_node(cc_checks)))
-            }
-        },
         Rvalue::Aggregate(aggregate_kind, field_index) => crate::aggregate::handle_aggregate(
             ctx,
             target_location,
@@ -220,7 +161,24 @@ pub fn handle_rvalue<'tcx>(
                 operand.ty(ctx.body(), ctx.tcx())
             ),
         },
-        Rvalue::Cast(CastKind::Transmute, operand, dst) => {
+        // A bitwise copy of the place, as the type the reborrow gives.
+        Rvalue::Reborrow(dst, _, place) => {
+            let dst = ctx.monomorphize(*dst);
+            let dst = ctx.type_from_cache(dst);
+            let src = ctx.monomorphize(place.ty(ctx.body(), ctx.tcx()).ty);
+            let src = ctx.type_from_cache(src);
+            let value = place_get(place, ctx);
+            if src == dst {
+                (vec![], value)
+            } else {
+                (vec![], value.transmute_on_stack(src, dst, ctx))
+            }
+        }
+        Rvalue::Cast(
+            CastKind::Transmute | CastKind::BoxDerefTransmute | CastKind::Subtype,
+            operand,
+            dst,
+        ) => {
             let dst = ctx.monomorphize(*dst);
             let dst = ctx.type_from_cache(dst);
             let src = operand.ty(&ctx.body().local_decls, ctx.tcx());
@@ -238,24 +196,6 @@ pub fn handle_rvalue<'tcx>(
                     handle_operand(operand, ctx).transmute_on_stack(src, dst, ctx),
                 ),
             }
-        }
-        Rvalue::ShallowInitBox(operand, dst) => {
-            let dst = ctx.monomorphize(*dst);
-            let boxed_dst = Ty::new_box(ctx.tcx(), dst);
-            //let dst = tycache.type_from_cache(dst, tcx, method_instance);
-            let src = operand.ty(&ctx.body().local_decls, ctx.tcx());
-            let boxed_dst_type = ctx.type_from_cache(boxed_dst);
-            let src = ctx.monomorphize(src);
-            assert!(
-                !pointer_to_is_fat(dst, ctx.tcx(), ctx.instance()),
-                "ERROR: shallow init box used to initialze a fat box!"
-            );
-            let src = ctx.type_from_cache(src);
-
-            (
-                vec![],
-                handle_operand(operand, ctx).transmute_on_stack(src, boxed_dst_type, ctx),
-            )
         }
         Rvalue::Cast(CastKind::PointerWithExposedProvenance, operand, target) => {
             //FIXME: the documentation of this cast(https://doc.rust-lang.org/nightly/std/ptr/fn.from_exposed_addr.html) is a bit confusing,
@@ -305,7 +245,7 @@ pub fn handle_rvalue<'tcx>(
             (vec![], ops)
         }
         Rvalue::Cast(
-            CastKind::PointerCoercion(PointerCoercion::ReifyFnPointer, _),
+            CastKind::PointerCoercion(PointerCoercion::ReifyFnPointer(_), _),
             operand,
             _target,
         ) => {
@@ -317,7 +257,7 @@ pub fn handle_rvalue<'tcx>(
 
             let (instance, _subst_ref) = if let TyKind::FnDef(def_id, subst_ref) = operand_ty.kind()
             {
-                let subst = ctx.monomorphize(*subst_ref);
+                let subst = ctx.monomorphize(subst_ref.no_bound_vars().unwrap());
                 let env = rustc_middle::ty::TypingEnv::fully_monomorphized();
                 let Some(instance) = Instance::try_resolve(ctx.tcx(), env, *def_id, subst)
                     .expect("Invalid function def")
@@ -390,7 +330,7 @@ pub fn handle_rvalue<'tcx>(
         Rvalue::ThreadLocalRef(def_id) => {
             if !def_id.is_local() && ctx.tcx().needs_thread_local_shim(*def_id) {
                 let _instance = Instance {
-                    def: InstanceKind::ThreadLocalShim(*def_id),
+                    def: InstanceKind::Shim(rustc_middle::ty::ShimKind::ThreadLocal(*def_id)),
                     args: GenericArgs::empty(),
                 };
                 // Call instance
@@ -409,14 +349,6 @@ pub fn handle_rvalue<'tcx>(
             let target = ctx.type_from_cache(*target);
             (vec![], handle_operand(operand, ctx).cast_ptr(target))
         }
-        rustc_middle::mir::Rvalue::Cast(
-            rustc_middle::mir::CastKind::PointerCoercion(
-                rustc_middle::ty::adjustment::PointerCoercion::DynStar,
-                _,
-            ),
-            _,
-            _,
-        ) => todo!("Dyn star casts unspoorted"),
     }
 }
 const SIMPLE_REPEAT_CAP: u64 = 16;
