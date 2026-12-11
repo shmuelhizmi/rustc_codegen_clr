@@ -29,9 +29,13 @@ pub fn add_static(def_id: DefId, ctx: &mut MethodCompileCtx<'_, '_>) -> Interned
         .symbol_name(Instance::new_raw(def_id, List::empty()))
         .to_string();
     let name = ctx.alloc_string(symbol.clone());
+    assert!(
+        ctx.is_unit() || !ctx.tcx().is_foreign_item(def_id),
+        "a static of a C library ({symbol}) can be named only by a crate compiled to objects"
+    );
     if ctx.is_unit() && !ctx.defines_static(name) {
-        // Another object of the program defines and initialises it: another crate's, or the one of this crate
-        // the static is an item of.
+        // Another object of the program defines and initialises it: another crate's, the one of this crate
+        // the static is an item of, or a C library's.
         let thread_local = ctx
             .tcx()
             .codegen_fn_attrs(def_id)

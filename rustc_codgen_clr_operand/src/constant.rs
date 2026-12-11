@@ -237,12 +237,7 @@ fn load_scalar_ptr(
             if let Some(section) = attrs.link_section {
                 panic!("static {name} requires special linkage in section {section:?}");
             }
-            let alloc = ctx
-                .tcx()
-                .eval_static_initializer(def_id)
-                .expect("No initializer??");
-            //def_id.ty();
-            let _memory = ctx.tcx().reserve_and_set_memory_alloc(alloc);
+            // A static of a C library has no initialiser to ask for: `add_static` declares it.
             let alloc_id = alloc_id.alloc_id().0.into();
             add_allocation(alloc_id, ctx, tpe)
         }
