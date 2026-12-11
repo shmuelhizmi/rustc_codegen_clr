@@ -40,8 +40,18 @@ fn clampy_float_to_int(
             },
         });
         let return_cast = asm.alloc_root(CILRoot::Ret(cast));
+        // A value that is no number is not equal to itself, and is zero as an integer.
+        let no_number = asm.alloc_root(CILRoot::Branch(Box::new((
+            1,
+            0,
+            Some(crate::cilroot::BranchCond::Ne(ld_arg_0, ld_arg_0)),
+        ))));
+        let zero = asm.alloc_node(int.zero());
         MethodImpl::MethodBody {
-            blocks: vec![BasicBlock::new(vec![return_cast], 0, None)],
+            blocks: vec![
+                BasicBlock::new(vec![no_number, return_cast], 0, None),
+                BasicBlock::new(vec![asm.alloc_root(CILRoot::Ret(zero))], 1, None),
+            ],
             locals: vec![],
         }
     };
@@ -69,6 +79,13 @@ fn float_to_int(asm: &mut Assembly, int: Int, float: Float, patcher: &mut Missin
         // Args
         let ld_arg_0 = asm.alloc_node(CILNode::LdArg(0));
 
+        // A value that is no number is not equal to itself, and is zero as an integer.
+        let no_number = asm.alloc_root(CILRoot::Branch(Box::new((
+            3,
+            0,
+            Some(crate::cilroot::BranchCond::Ne(ld_arg_0, ld_arg_0)),
+        ))));
+        let zero = asm.alloc_node(int.zero());
         // If arg is smaller than max, pass. Else jump to block 1.
         let overflow = asm.alloc_root(CILRoot::Branch(Box::new((
             1,
@@ -102,9 +119,10 @@ fn float_to_int(asm: &mut Assembly, int: Int, float: Float, patcher: &mut Missin
         let return_cast = asm.alloc_root(CILRoot::Ret(cast));
         MethodImpl::MethodBody {
             blocks: vec![
-                BasicBlock::new(vec![overflow, underflow, return_cast], 0, None),
+                BasicBlock::new(vec![no_number, overflow, underflow, return_cast], 0, None),
                 BasicBlock::new(vec![asm.alloc_root(CILRoot::Ret(imax))], 1, None),
                 BasicBlock::new(vec![asm.alloc_root(CILRoot::Ret(imin))], 2, None),
+                BasicBlock::new(vec![asm.alloc_root(CILRoot::Ret(zero))], 3, None),
             ],
             locals: vec![],
         }
