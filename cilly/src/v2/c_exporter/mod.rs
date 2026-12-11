@@ -747,6 +747,29 @@ impl CExporter {
                             ));
                         }
                     }
+                    // A pair made of its two parts, the result of arithmetic with the word that says whether it
+                    // left the range, or a pointer with its length: a value that lives for the expression and is
+                    // given its two fields, where a function was called.
+                    [first, second] if builtin == "ovf_check_tuple" || builtin == "create_slice" => {
+                        let pair = method.output(asm);
+                        if let (Some(class), None) = (pair.as_class_ref(), asm.passed_by_address(pair)) {
+                            let names = if builtin == "create_slice" {
+                                [crate::DATA_PTR, crate::METADATA]
+                            } else {
+                                ["Item1", "Item2"]
+                            };
+                            let [first_field, second_field] = names.map(|name| member(asm, class, name));
+                            let [first, second] = [first, second].map(|arg| {
+                                Self::node_to_string_implict(asm[arg].clone(), asm, locals, inputs, sig)
+                            });
+                            return Ok(format!(
+                                "({{ {pair} rcl_t; rcl_t.{first_field} = ({}); rcl_t.{second_field} = ({}); rcl_t; }})",
+                                first?,
+                                second?,
+                                pair = c_tpe(pair, asm),
+                            ));
+                        }
+                    }
                     _ => (),
                 }
                 let call_args = Self::call_args(args, &params, asm, locals, inputs, sig);
@@ -1827,7 +1850,15 @@ impl CExporter {
         }
     }
 }
-/// The start of the names of the `c_int128.h` macros for this 128-bit integer.
+/// The field `name` of a value of the class `owner`, as C names it: a class that says where each of its fields
+/// lies holds each in a union of its own.
+fn member(asm: &Assembly, owner: Interned<ClassRef>, name: &str) -> String {
+    let name = escape_nonfn_name(name);
+    let plain = asm
+        .class_ref_to_def(owner)
+        .is_some_and(|def| asm[def].has_nonveralpping_layout());
+    if plain { name } else { format!("{name}.f") }
+}
 /// The type of a structure a store copies from memory to memory that may be the same memory in part, if the
 /// store of `value` to `addr` is one. Two places a function names apart never are: only the fields of one enum,
 /// union or coroutine overlap, and the compiler lays two of them over each other when the value of one moves to
@@ -1861,6 +1892,7 @@ fn overlapping_copy(asm: &Assembly, addr: Interned<CILNode>, value: Interned<CIL
         _ => Some(tpe),
     }
 }
+/// The start of the names of the `c_int128.h` macros for this 128-bit integer.
 fn wide_prefix(int: Int) -> &'static str {
     match int {
         Int::U128 => "RCL_U128",
