@@ -1663,7 +1663,8 @@ impl CExporter {
                             c.is_ascii_graphic() || matches!(c, '\0' | ' ' | '\n' | '\t' | '\r')
                         }) =>
                 {
-                    format!("{s:?}")
+                    // Rust writes a zero byte as `\0`, which C reads together with the digits after it.
+                    byte_literal(const_data)
                 }
                 Ok(_) | Err(_) => const_data
                     .iter()
