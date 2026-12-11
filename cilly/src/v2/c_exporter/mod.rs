@@ -779,14 +779,17 @@ impl CExporter {
                                 let [place, data, metadata] = [place, data, metadata].map(|arg| {
                                     Self::node_to_string_implict(asm[arg].clone(), asm, locals, inputs, sig)
                                 });
+                                // Both parts are worked out before either is written, as a function's arguments
+                                // are: one may be read from the place that is written.
                                 return Ok(format!(
-                                    "({{ {fat}* rcl_p = ({}); rcl_p->{} = ({}); rcl_p->{} = ({}); rcl_p; }})",
+                                    "({{ {fat}* rcl_p = ({}); __typeof__(rcl_p->{d}) rcl_d = ({}); \
+                                     __typeof__(rcl_p->{m}) rcl_m = ({}); rcl_p->{d} = rcl_d; rcl_p->{m} = rcl_m; rcl_p; }})",
                                     place?,
-                                    fields[0],
                                     data?,
-                                    fields[1],
                                     metadata?,
                                     fat = c_tpe(asm[fat], asm),
+                                    d = fields[0],
+                                    m = fields[1],
                                 ));
                             }
                         }
