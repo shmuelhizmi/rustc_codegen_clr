@@ -436,7 +436,7 @@ impl BinOp {
                 (Type::Int(lhs), Type::Int(rhs)) if rhs == lhs && rhs.is_signed() => {
                     Ok(Type::Int(lhs))
                 }
-                (Type::Float(lhs), Type::Float(rhs)) if rhs == lhs => Ok(Type::Bool),
+                (Type::Float(lhs), Type::Float(rhs)) if rhs == lhs => Ok(Type::Float(lhs)),
                 _ => {
                     if lhs.is_assignable_to(rhs, asm)
                         && (lhs.as_int().is_some() || rhs.as_int().is_some())
@@ -455,7 +455,7 @@ impl BinOp {
                 (Type::Int(lhs), Type::Int(rhs)) if rhs == lhs && !rhs.is_signed() => {
                     Ok(Type::Int(lhs))
                 }
-                (Type::Float(lhs), Type::Float(rhs)) if rhs == lhs => Ok(Type::Bool),
+                (Type::Float(lhs), Type::Float(rhs)) if rhs == lhs => Ok(Type::Float(lhs)),
                 _ => {
                     if lhs.is_assignable_to(rhs, asm)
                         && (lhs.as_int().is_some() || rhs.as_int().is_some())

@@ -471,7 +471,7 @@ impl CExporter {
                 Type::Int(_) => format!("({lhs}) % ({rhs})"),
                 Type::Float(flt) => match flt {
                     super::Float::F16 => todo!(),
-                    super::Float::F32 => format!("(float)fmod((double)({lhs}),((double)({rhs}))"),
+                    super::Float::F32 => format!("fmodf(({lhs}),({rhs}))"),
                     super::Float::F64 => format!("fmod(({lhs}),({rhs}))"),
                     super::Float::F128 => todo!(),
                 },
