@@ -54,11 +54,12 @@ pub fn sig_from_instance_<'tcx>(
         rustc_middle::ty::TypingEnv::fully_monomorphized(),
     );
     let internal_abi = match fn_ty.kind() {
-        TyKind::FnDef(_, _) => fn_ty.fn_sig(ctx.tcx()),
-        TyKind::Closure(_, args) => args.as_closure().sig(),
+        TyKind::FnDef(_, _) => fn_ty.fn_sig(ctx.tcx()).abi(),
+        TyKind::Closure(_, args) => args.as_closure().sig().abi(),
+        TyKind::CoroutineClosure(_, _) => TargetAbi::RustCall,
+        TyKind::Coroutine(_, _) => TargetAbi::Rust,
         _ => todo!("Can't get signature of {fn_ty}"),
-    }
-    .abi();
+    };
     // Only those ABIs are supported
     match internal_abi {
         TargetAbi::C { unwind: _ }

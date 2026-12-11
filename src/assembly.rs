@@ -151,7 +151,7 @@ pub fn add_fn<'tcx, 'asm, 'a: 'asm>(
         .kind();
     if let TyKind::FnDef(_, _) = kind {
         //ALL OK.
-    } else if let TyKind::Closure(_, _) = kind {
+    } else if let TyKind::Closure(_, _) | TyKind::CoroutineClosure(_, _) = kind {
     } else if let TyKind::Coroutine(_, _) = kind {
     } else {
         println!(

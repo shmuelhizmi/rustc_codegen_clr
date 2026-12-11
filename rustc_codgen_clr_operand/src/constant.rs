@@ -377,7 +377,10 @@ fn load_const_scalar<'tcx>(
                 ctx.transmute_on_stack(Type::Int(Int::U128), scalar_type, val)
             }
         }
-        TyKind::Adt(_, _) | TyKind::Closure(_, _) | TyKind::Array(_, _) => {
+        TyKind::Adt(_, _)
+        | TyKind::Closure(_, _)
+        | TyKind::CoroutineClosure(_, _)
+        | TyKind::Array(_, _) => {
             let val = ctx.alloc_node(scalar_u128);
             ctx.transmute_on_stack(Type::Int(Int::U128), scalar_type, val)
         }

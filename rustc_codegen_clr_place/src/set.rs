@@ -284,6 +284,7 @@ pub fn ptr_set_op<'tcx>(
             | TyKind::Tuple(_)
             | TyKind::Array(_, _)
             | TyKind::Closure(_, _)
+            | TyKind::CoroutineClosure(_, _)
             | TyKind::Coroutine(_, _) => {
                 let pointed_type = ctx.type_from_cache(pointed_type);
                 V1Root::STObj {

@@ -50,6 +50,7 @@ fn body_ty_is_by_address<'tcx>(last_ty: Ty<'tcx>, ctx: &mut MethodCompileCtx<'tc
         //TODO: check if slices are handled propely
         TyKind::Adt(_, _)
         | TyKind::Closure(_, _)
+        | TyKind::CoroutineClosure(_, _)
         | TyKind::Coroutine(_, _)
         | TyKind::Array(_, _)
         | TyKind::Slice(_)

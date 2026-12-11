@@ -306,6 +306,25 @@ pub fn get_type<'tcx>(ty: Ty<'tcx>, ctx: &mut MethodCompileCtx<'tcx, '_>) -> Typ
         // A pattern type holds what its base holds: the pattern only narrows the values.
         TyKind::Pat(base, _) => get_type(*base, ctx),
         TyKind::Alias(_, _) => panic!("Attempted to get the .NET type of an unmorphized type"),
+        TyKind::CoroutineClosure(def, args) => {
+            // An async closure holds what it captured, as a closure does: calling it makes the coroutine.
+            let fields: Box<[_]> = args
+                .as_coroutine_closure()
+                .upvar_tys()
+                .iter()
+                .map(|ty| get_type(ty, ctx))
+                .collect();
+            let sig = ctx.sig([], Type::Void);
+            let name = closure_name(*def, &fields, sig, ctx);
+            let name = ctx.alloc_string(name);
+            let layout = ctx.layout_of(ty);
+            let cref = ctx.alloc_class_ref(ClassRef::new(name, None, true, [].into()));
+            if ctx.class_ref_to_def(cref).is_none() {
+                let type_def = closure_typedef(&fields, layout.layout, ctx, name);
+                ctx.class_def(type_def);
+            }
+            Type::ClassRef(cref)
+        }
         TyKind::Coroutine(defid, coroutine_args) => {
             let coroutine_args = coroutine_args.as_coroutine();
 

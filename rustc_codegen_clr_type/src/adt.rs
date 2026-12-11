@@ -252,10 +252,13 @@ pub fn field_descrptor<'tcx>(
         let field_name = ctx.alloc_string(format!("Item{}", field_idx + 1));
         let tuple_type = simple_tuple(&elements, ctx);
         return ctx.alloc_field(FieldDesc::new(tuple_type, field_name, element));
-    } else if let TyKind::Closure(_, args) = owner_ty.kind() {
-        let closure = args.as_closure();
-        let field_type = closure
-            .upvar_tys()
+    } else if let TyKind::Closure(_, args) | TyKind::CoroutineClosure(_, args) = owner_ty.kind() {
+        let captured = if owner_ty.is_coroutine_closure() {
+            args.as_coroutine_closure().upvar_tys()
+        } else {
+            args.as_closure().upvar_tys()
+        };
+        let field_type = captured
             .iter()
             .nth(field_idx as usize)
             .expect("Could not find closure fields!");

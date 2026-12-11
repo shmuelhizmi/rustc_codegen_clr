@@ -126,7 +126,7 @@ pub fn handle_aggregate<'tcx>(
             }
             (sub_trees, (place_get(target_location, ctx)))
         }
-        AggregateKind::Closure(_def_id, _args) => {
+        AggregateKind::Closure(..) | AggregateKind::CoroutineClosure(..) => {
             let closure_ty = ctx
                 .monomorphize(target_location.ty(ctx.body(), ctx.tcx()))
                 .ty;
@@ -253,9 +253,6 @@ pub fn handle_aggregate<'tcx>(
                 [assign_ptr, assign_metadata].into(),
                 (place_get(target_location, ctx)),
             )
-        }
-        AggregateKind::CoroutineClosure(..) => {
-            todo!("Unsuported aggregate kind {aggregate_kind:?}")
         }
     }
 }

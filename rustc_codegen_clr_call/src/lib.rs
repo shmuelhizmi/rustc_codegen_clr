@@ -68,6 +68,7 @@ impl CallInfo {
         let internal_abi = match fn_ty.kind() {
             TyKind::FnDef(_, _) => fn_ty.fn_sig(ctx.tcx()).abi(),
             TyKind::Closure(_, args) => args.as_closure().sig().abi(),
+            TyKind::CoroutineClosure(_, _) => TargetAbi::RustCall,
             TyKind::Coroutine(_, _) => TargetAbi::Rust, // TODO: this assumes all coroutines have the ABI Rust. This *should* be correct.
             _ => todo!("Can't get signature of {fn_ty}"),
         };
