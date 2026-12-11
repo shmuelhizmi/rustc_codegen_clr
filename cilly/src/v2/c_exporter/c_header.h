@@ -501,6 +501,21 @@ double fabsf64(double val);
 #define System_Math_Maxisizeisizeisize(x, y) (((x) > (y)) ? (x) : (y))
 #define System_Math_Minusizeusizeusize(x, y) (((x) < (y)) ? (x) : (y))
 #define System_Math_Maxusizeusizeusize(x, y) (((x) > (y)) ? (x) : (y))
+#define System_Math_Mini8i8i8(x, y) (((x) < (y)) ? (x) : (y))
+#define System_Math_Maxi8i8i8(x, y) (((x) > (y)) ? (x) : (y))
+#define System_Math_Mini16i16i16(x, y) (((x) < (y)) ? (x) : (y))
+#define System_Math_Maxi16i16i16(x, y) (((x) > (y)) ? (x) : (y))
+#define System_Math_Mini32i32i32(x, y) (((x) < (y)) ? (x) : (y))
+#define System_Math_Maxi32i32i32(x, y) (((x) > (y)) ? (x) : (y))
+#define System_Math_Mini64i64i64(x, y) (((x) < (y)) ? (x) : (y))
+#define System_Math_Maxi64i64i64(x, y) (((x) > (y)) ? (x) : (y))
+#define System_Math_Minu8u8u8(x, y) (((x) < (y)) ? (x) : (y))
+#define System_Math_Maxu8u8u8(x, y) (((x) > (y)) ? (x) : (y))
+#define System_Math_Minu16u16u16(x, y) (((x) < (y)) ? (x) : (y))
+#define System_Math_Maxu16u16u16(x, y) (((x) > (y)) ? (x) : (y))
+#define System_Math_Maxu32u32u32(x, y) (((x) > (y)) ? (x) : (y))
+#define System_Math_Minu64u64u64(x, y) (((x) < (y)) ? (x) : (y))
+#define System_Math_Maxu64u64u64(x, y) (((x) > (y)) ? (x) : (y))
 #ifndef __LCC__
 typedef struct TSWData
 {
