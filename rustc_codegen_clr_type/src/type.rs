@@ -335,7 +335,7 @@ pub fn get_type<'tcx>(ty: Ty<'tcx>, ctx: &mut MethodCompileCtx<'tcx, '_>) -> Typ
                 .map(|ty| get_type(ty, ctx))
                 .collect();
             // Get a coroutine name.
-            let name = coroutine_name(*defid, &fields, ctx);
+            let name = coroutine_name(*defid, ty, ctx);
             let name = ctx.alloc_string(name);
             // Get the layout of the coroutine
             let layout = ctx.layout_of(ty);
@@ -544,17 +544,14 @@ pub fn closure_name(
         field_count = fields.len()
     )
 }
-/// Returns the name of a coroutine with a given id, fields, and signature.
-pub fn coroutine_name(
-    def_id: DefId,
-    fields: &[Type],
-    ctx: &mut MethodCompileCtx<'_, '_>,
-) -> String {
-    let mangled_fields: String = fields.iter().map(|tpe| tpe.mangle(ctx)).collect();
-    format!(
-        "Coroutine{def_id:?}{field_count}{mangled_fields}",
-        field_count = fields.len()
-    )
+/// Returns the name of a coroutine: its path and the hash of its whole type. What a coroutine keeps across
+/// its awaits depends on every generic argument, so two instances that capture the same types still differ.
+pub fn coroutine_name<'tcx>(def_id: DefId, ty: Ty<'tcx>, ctx: &mut MethodCompileCtx<'tcx, '_>) -> String {
+    let tcx = ctx.tcx();
+    let krate = tcx.crate_name(def_id.krate);
+    let path = tcx.def_path(def_id).to_string_no_crate_verbose();
+    let hash = tcx.type_id_hash(ty).as_u128();
+    format!("Coroutine{krate}{path}{hash:032x}")
 }
 /// Creates a [`ClassDef`] representing a closure with certain layout and fields.
 #[must_use]
