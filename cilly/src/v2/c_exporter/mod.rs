@@ -712,10 +712,44 @@ impl CExporter {
                 let (method, args, _is_pure) = info.as_ref();
                 let method = asm[*method].clone();
                 let params = method.stack_inputs(asm).to_vec();
+                let builtin = (method.class() == *asm.main_module())
+                    .then(|| asm[method.name()].to_string())
+                    .unwrap_or_default();
+                match args[..] {
+                    // A choice of two integers is C's own choice: nothing is called, and its operands do nothing
+                    // but give a value.
+                    [first, second, choice] if builtin.starts_with("select_") => {
+                        let [first, second, choice] = [first, second, choice].map(|arg| {
+                            Self::node_to_string_implict(asm[arg].clone(), asm, locals, inputs, sig)
+                        });
+                        return Ok(format!("(({}) ? ({}) : ({}))", choice?, first?, second?));
+                    }
+                    // The bytes of one type read as another: a union of the two that lives for the expression,
+                    // where a function was called. A type passed by its address, or one only some compilers
+                    // have, keeps the function.
+                    [value] if builtin == "transmute" => {
+                        let (source, target) = (params[0], method.output(asm));
+                        let plain = |tpe: Type| {
+                            !matches!(tpe, Type::Void | Type::SIMDVector(_))
+                                && asm.passed_by_address(tpe).is_none()
+                        };
+                        if plain(source) && plain(target) {
+                            let (source, target) = (c_tpe(source, asm), c_tpe(target, asm));
+                            let value = Self::node_to_string_implict(
+                                asm[value].clone(),
+                                asm,
+                                locals,
+                                inputs,
+                                sig,
+                            )?;
+                            return Ok(format!(
+                                "({{ union {{ {source} from; {target} to; }} rcl_t; rcl_t.from = ({value}); rcl_t.to; }})"
+                            ));
+                        }
+                    }
+                    _ => (),
+                }
                 let call_args = Self::call_args(args, &params, asm, locals, inputs, sig);
-                let class = &asm[method.class()];
-                let class_name = escape_ident(&asm[class.name()]);
-                let mname = escape_ident(&asm[method.name()]);
                 let method_name = mref_to_name(&method, asm);
                 format!("{method_name}({call_args})")
             }
