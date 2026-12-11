@@ -910,10 +910,8 @@ impl CILNode {
                     Ok(pointed_tpe)
                 }
             }
-            CILNode::SizeOf(tpe) => match asm[*tpe] {
-                Type::Void => Err(TypeCheckError::SizeOfVoid),
-                _ => Ok(Type::Int(Int::I32)),
-            },
+            // `Void` is what every type with no bytes is: its size is zero.
+            CILNode::SizeOf(_) => Ok(Type::Int(Int::I32)),
             CILNode::GetException => Ok(Type::ClassRef(ClassRef::exception(asm))),
             CILNode::IsInst(obj, _) => {
                 let obj = asm.get_node(*obj).clone();

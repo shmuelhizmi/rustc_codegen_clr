@@ -749,6 +749,8 @@ impl CExporter {
                     )
                 }
             }
+            // C has no size for `void`, and Rust has one for a type with no bytes.
+            CILNode::SizeOf(type_idx) if asm[type_idx] == Type::Void => "0".into(),
             CILNode::SizeOf(type_idx) => format!("sizeof({tpe})", tpe = c_tpe(asm[type_idx], asm)),
             CILNode::GetException => "global_uwnind_exception".to_owned(),
             CILNode::IsInst(node_idx, type_idx) => "true".into(),

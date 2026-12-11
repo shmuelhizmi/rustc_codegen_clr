@@ -389,7 +389,6 @@ impl Assembly {
     }
     pub fn size_of(&mut self, tpe: impl IntoAsmIndex<Interned<Type>>) -> Interned<CILNode> {
         let idx = tpe.into_idx(self);
-        assert_ne!(self[idx], Type::Void);
         self.alloc_node(CILNode::SizeOf(idx))
     }
     pub fn biop(
