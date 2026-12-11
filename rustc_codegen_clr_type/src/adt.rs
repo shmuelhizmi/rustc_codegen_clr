@@ -52,14 +52,6 @@ impl FieldOffsetIterator {
                         )
                         .unwrap()
                     })
-                    //TODO: ask what does field offset of 4294967295 means.
-                    .map(|offset| {
-                        if offset > u32::from(u16::MAX) {
-                            0
-                        } else {
-                            offset
-                        }
-                    })
                     .collect();
                 FieldOffsetIterator::Explicit { offsets, index: 0 }
             }
