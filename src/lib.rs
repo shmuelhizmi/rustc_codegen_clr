@@ -188,7 +188,11 @@ impl CodegenBackend for MyBackend {
     }
     /// Compiles a crate, and returns its in-memory representaion as a .NET assembly.
     fn codegen_crate<'a>(&self, tcx: TyCtxt<'_>) -> Box<dyn Any> {
+        let phase = std::time::Instant::now();
         let cgus = tcx.collect_and_partition_mono_items(());
+        let krate = tcx.crate_name(rustc_span::def_id::LOCAL_CRATE);
+        cilly::utilis::record_timing(&format!("{krate}/collect"), phase);
+        let phase = std::time::Instant::now();
 
         let mut asm = Assembly::default();
         asm.set_crate_salt(tcx.stable_crate_id(rustc_span::def_id::LOCAL_CRATE).as_u64());
@@ -249,6 +253,7 @@ impl CodegenBackend for MyBackend {
         if asm.is_unit() {
             add_allocator_shim(&mut asm, tcx);
         }
+        cilly::utilis::record_timing(&format!("{krate}/lower"), phase);
         Box::new(asm)
     }
 
@@ -287,7 +292,7 @@ impl CodegenBackend for MyBackend {
         sess: &Session,
         _incr_comp_session: Option<&IncrCompSession>,
         outputs: &OutputFilenames,
-        _crate_info: &CrateInfo,
+        crate_info: &CrateInfo,
     ) -> (CompiledModules, WorkProductMap) {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             use std::io::Write;
@@ -301,14 +306,21 @@ impl CodegenBackend for MyBackend {
             let mut asm_out = std::fs::File::create(&serialized_asm_path).expect(
                 "Could not create the temporary files necessary for building the assembly!",
             );
+            let krate = crate_info.local_crate_name.to_string();
+            let phase = std::time::Instant::now();
             let mut v2 = cilly::Assembly::from_v1(&asm);
             v2.opt(&mut v2.fuel_from_env());
+            cilly::utilis::record_timing(&format!("{krate}/opt"), phase);
+            let phase = std::time::Instant::now();
             v2.typecheck();
+            cilly::utilis::record_timing(&format!("{krate}/typecheck"), phase);
             let object = if v2.is_unit() {
                 // The crate becomes an object file here, and the native linker links the program.
                 drop(asm_out);
                 let object = outputs.temp_path_for_cgu(OutputType::Object, asm_name);
+                let phase = std::time::Instant::now();
                 cilly::builtins::unit::finish(&mut v2);
+                cilly::utilis::record_timing(&format!("{krate}/finish"), phase);
                 let debug = sess.opts.debuginfo != rustc_session::config::DebugInfo::None;
                 cilly::c_exporter::CExporter::export_unit(
                     &v2,
