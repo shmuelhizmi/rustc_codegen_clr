@@ -334,7 +334,11 @@ fn load_const_scalar<'tcx>(
     scalar_type: Ty<'tcx>,
     ctx: &mut MethodCompileCtx<'tcx, '_>,
 ) -> Interned<CILNode> {
-    let scalar_ty = ctx.monomorphize(scalar_type);
+    let mut scalar_ty = ctx.monomorphize(scalar_type);
+    // A pattern type (`u16 is 1..`, what `NonZero<u16>` holds) is its base type with fewer values.
+    while let TyKind::Pat(base, _) = scalar_ty.kind() {
+        scalar_ty = *base;
+    }
     let scalar_type = ctx.type_from_cache(scalar_ty);
 
     let scalar_u128 = match scalar {
