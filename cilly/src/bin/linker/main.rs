@@ -265,6 +265,8 @@ fn main() {
             .map(|fn_name| (*fn_name, "gameboy".to_owned())),
     );
     let mut overrides: MissingMethodPatcher = FxHashMap::default();
+    // A C program forks as the C library does it; elsewhere there is no fork, and nothing to run around one.
+    if !*C_MODE {
     overrides.insert(
         final_assembly.alloc_string("pthread_atfork"),
         Box::new(|_, asm: &mut Assembly| {
@@ -280,6 +282,7 @@ fn main() {
             }
         }),
     );
+    }
     // The marker a program calls to say it relies on the allocator shim: a function that does nothing.
     overrides.insert(
         final_assembly.alloc_string("__rust_no_alloc_shim_is_unstable_v2"),
@@ -389,21 +392,23 @@ fn main() {
             }
         }),
     );
-    overrides.insert(
-        final_assembly.alloc_string("fork"),
-        Box::new(|_, asm| {
-            let ret_val = asm.alloc_node(Const::I32(-1));
-            let blocks = vec![BasicBlock::new(
-                vec![asm.alloc_root(CILRoot::Ret(ret_val))],
-                0,
-                None,
-            )];
-            MethodImpl::MethodBody {
-                blocks,
-                locals: vec![],
-            }
-        }),
-    );
+    if !*C_MODE {
+        overrides.insert(
+            final_assembly.alloc_string("fork"),
+            Box::new(|_, asm| {
+                let ret_val = asm.alloc_node(Const::I32(-1));
+                let blocks = vec![BasicBlock::new(
+                    vec![asm.alloc_root(CILRoot::Ret(ret_val))],
+                    0,
+                    None,
+                )];
+                MethodImpl::MethodBody {
+                    blocks,
+                    locals: vec![],
+                }
+            }),
+        );
+    }
     if *C_MODE {
         // The C library runs what is registered here when the thread ends: this is how the destructors of
         // thread-locals run.

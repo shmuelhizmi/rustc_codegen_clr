@@ -34,12 +34,9 @@ fn constant(value: Option<Const>) -> impl Fn(crate::Interned<crate::MethodRef>, 
 pub fn finish(asm: &mut Assembly) {
     assert!(asm.is_unit(), "only an assembly compiled on its own is finished on its own");
     let mut overrides: MissingMethodPatcher = FxHashMap::default();
-    for (name, value) in [
-        ("pthread_atfork", Some(Const::I32(0))),
-        ("_Unwind_DeleteException", None),
-        ("fork", Some(Const::I32(-1))),
-        ("argc_argv_init", None),
-    ] {
+    // `fork` and `pthread_atfork` are the C library's own: a program that runs another with a changed PATH, or
+    // with a step of its own before the other starts, forks.
+    for (name, value) in [("_Unwind_DeleteException", None), ("argc_argv_init", None)] {
         overrides.insert(asm.alloc_string(name), Box::new(constant(value)));
     }
     if *NO_UNWIND {
