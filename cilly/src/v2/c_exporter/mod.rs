@@ -553,11 +553,11 @@ impl CExporter {
             },
             CILNode::LdLoc(loc) => local_name(locals, asm, loc),
             CILNode::LdArg(arg) => match inputs[arg as usize].1 {
-                Some(arg_name) => escape_nonfn_name(&asm[arg_name]),
+                Some(arg_name) => variable_name(&asm[arg_name]),
                 None => format!("A{arg}",),
             },
             CILNode::LdArgA(arg) => match inputs[arg as usize].1 {
-                Some(arg_name) => format!("&{}", escape_nonfn_name(&asm[arg_name])),
+                Some(arg_name) => format!("&{}", variable_name(&asm[arg_name])),
                 None => format!("&A{arg}",),
             },
             CILNode::LdLocA(loc) => format!("&{}", local_name(locals, asm, loc),),
@@ -862,7 +862,7 @@ impl CExporter {
                 Some(name) => format!(
                     "{name} = {node};",
                     node = Self::node_to_string(asm[node_idx].clone(), asm, locals, inputs, sig)?,
-                    name = escape_nonfn_name(&asm[name]),
+                    name = variable_name(&asm[name]),
                 ),
                 None => format!(
                     "A{arg} = {node};",
@@ -1206,7 +1206,7 @@ impl CExporter {
                 Some(name) => format!(
                     "{} {name}",
                     nonvoid_c_type(*tpe, asm),
-                    name = escape_nonfn_name(&asm[*name]),
+                    name = variable_name(&asm[*name]),
                 ),
                 None => format!("{} A{idx} ", nonvoid_c_type(*tpe, asm)),
             })

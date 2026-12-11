@@ -139,6 +139,36 @@ fn declared_extern_name(mref: &MethodRef, mname: &str) -> Option<String> {
         None => format!("{EXTERN_PREFIX}{mname}"),
     })
 }
+/// The functions a function body may call under their own name: every word the C header follows with an open
+/// parenthesis, which holds the functions it defines, the ones its macros call and the ones it calls itself.
+static HEADER_CALLED: std::sync::LazyLock<FxHashSet<&'static str>> = std::sync::LazyLock::new(|| {
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut names = FxHashSet::default();
+    for header in [include_str!("c_header.h"), include_str!("c_int128.h")] {
+        for (at, _) in header.match_indices('(') {
+            let before = &header[..at];
+            let start = before.rfind(|c| !is_ident(c)).map_or(0, |at| at + 1);
+            if start < at {
+                names.insert(&before[start..]);
+            }
+        }
+    }
+    names
+});
+/// The C name of a variable of a function: a local or an argument. A variable named as a function its body may
+/// call (`abort`, `free`, `poll`) would hide that function from the body, so it gets a name no function has.
+pub(super) fn variable_name(name: &str) -> String {
+    let ident = escape_nonfn_name(name);
+    let hides = SYSTEM_DECLARED.contains(&ident.as_str())
+        || HEADER_DEFINED.contains(ident.as_str())
+        || HEADER_CALLED.contains(ident.as_str())
+        || matches!(ident.as_str(), "socket" | "errno" | "stdin" | "stdout");
+    if hides {
+        format!("i{}", encode(hash64(&ident)))
+    } else {
+        ident
+    }
+}
 /// Finds the name of this local
 pub(super) fn local_name(locals: &[LocalDef], asm: &Assembly, loc: u32) -> String {
     // If the name of this local repeats, use the L form.
@@ -151,15 +181,7 @@ pub(super) fn local_name(locals: &[LocalDef], asm: &Assembly, loc: u32) -> Strin
         return format!("L{loc}");
     }
     match locals[loc as usize].0 {
-        Some(local_name) => {
-            let ident = escape_nonfn_name(&asm[local_name]);
-            match ident.as_str() {
-                "socket" => {
-                    format!("i{}", encode(hash64(&ident)))
-                }
-                _ => ident,
-            }
-        }
+        Some(local_name) => variable_name(&asm[local_name]),
         None => format!("L{loc}"),
     }
 }
