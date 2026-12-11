@@ -2,6 +2,7 @@ use crate::constant::static_ty;
 use cilly::{
     Access, Const, FnSig, Int, Interned, IntoAsmIndex, MethodDef, MethodDefIdx, MethodRef,
     StaticFieldDesc, Type,
+    class::{DataTarget, StaticData},
     basic_block::BasicBlock,
     call,
     cil_node::V1Node,
@@ -23,6 +24,12 @@ use rustc_middle::{
 use rustc_span::def_id::DefId;
 
 pub fn add_static(def_id: DefId, ctx: &mut MethodCompileCtx<'_, '_>) -> Interned<CILNode> {
+    let field = static_field(def_id, ctx);
+    let ptr = ctx.static_addr(field);
+    ctx.cast_ptr(ptr, Int::U8)
+}
+/// The static field a Rust static is, declared or defined in the assembly as the static asks.
+fn static_field(def_id: DefId, ctx: &mut MethodCompileCtx<'_, '_>) -> StaticFieldDesc {
     let main_module_id = ctx.main_module();
     let symbol = ctx
         .tcx()
@@ -33,62 +40,81 @@ pub fn add_static(def_id: DefId, ctx: &mut MethodCompileCtx<'_, '_>) -> Interned
         ctx.is_unit() || !ctx.tcx().is_foreign_item(def_id),
         "a static of a C library ({symbol}) can be named only by a crate compiled to objects"
     );
+    let thread_local = ctx
+        .tcx()
+        .codegen_fn_attrs(def_id)
+        .flags
+        .contains(rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags::THREAD_LOCAL);
+    let tpe = static_type(def_id, ctx);
+    let field = StaticFieldDesc::new(*main_module_id, name, tpe);
     if ctx.is_unit() && !ctx.defines_static(name) {
         // Another object of the program defines and initialises it: another crate's, the one of this crate
         // the static is an item of, or a C library's.
-        let thread_local = ctx
-            .tcx()
-            .codegen_fn_attrs(def_id)
-            .flags
-            .contains(rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags::THREAD_LOCAL);
-        let tpe = static_type(def_id, ctx);
-        let sfld = ctx.add_static(tpe, symbol, thread_local, main_module_id, None, false);
+        ctx.add_static(tpe, symbol, thread_local, main_module_id, None, false);
         ctx.declare_foreign_static(name);
-        let ptr = ctx.alloc_node(CILNode::LdStaticFieldAddress(sfld));
-        return ctx.cast_ptr(ptr, Int::U8);
+        return field;
     }
     let alloc = ctx.tcx().eval_static_initializer(def_id).unwrap();
-    let attrs = ctx.tcx().codegen_fn_attrs(def_id);
-
-    let thread_local = attrs
-        .flags
-        .contains(rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags::THREAD_LOCAL);
     let align = alloc.0.align.bytes().max(1);
-    let tpe = static_type(def_id, ctx);
     if !is_nested(def_id, ctx) {
         let ty = static_ty(def_id, ctx.tcx());
         assert_eq!(align, align_of(ty, ctx.tcx()));
         assert!(ty.is_sized(ctx.tcx(), TypingEnv::fully_monomorphized()));
     }
-    // The first use of a static makes its initialiser. Statics can point at each other in a circle, so one is met
-    // again while its own initialiser is made: it is in the module by then, and only its address is wanted.
+    // The first use of a static makes its first value. Statics can point at each other in a circle, so one is met
+    // again while its own value is made: it is in the module by then, and only its address is wanted.
     let met = ctx.class_mut(main_module_id).has_static_field(name, tpe);
-    let sfld = ctx.add_static(
-        tpe,
-        symbol.clone(),
-        thread_local,
-        main_module_id,
-        None,
-        false,
-    );
+    ctx.add_static(tpe, symbol.clone(), thread_local, main_module_id, None, false);
     if ctx.is_unit() {
         ctx.export_static(name);
     }
-    let ptr = ctx.alloc_node(CILNode::LdStaticFieldAddress(sfld));
-    let ptr = ctx.cast_ptr(ptr, Int::U8);
     if met {
-        return ptr;
+        return field;
     }
-    let initialzer = allocation_initializer_method(&alloc.0, &symbol, ctx, ptr, true);
-    let root = ctx.alloc_root(cilly::CILRoot::call(*initialzer, []));
-
     if thread_local {
+        // Each thread makes its own copy, by code it runs when it starts.
+        let ptr = ctx.static_addr(field);
+        let ptr = ctx.cast_ptr(ptr, Int::U8);
+        let initialzer = allocation_initializer_method(&alloc.0, &symbol, ctx, ptr, true);
+        let root = ctx.alloc_root(cilly::CILRoot::call(*initialzer, []));
         ctx.add_tcctor(&[root]);
-    } else {
-        ctx.add_cctor(&[root]);
+    } else if alloc.0.len() != 0 {
+        let data = allocation_data(&alloc.0, ctx);
+        ctx.set_static_data(field, data);
     }
-
-    ptr
+    field
+}
+/// The first value of an allocation as data: its bytes, and what each of its pointers points to.
+fn allocation_data(alloc: &Allocation, ctx: &mut MethodCompileCtx<'_, '_>) -> StaticData {
+    let mut bytes: Box<[u8]> = alloc
+        .inspect_with_uninit_and_ptr_outside_interpreter(0..alloc.len())
+        .into();
+    let mut pointers = Vec::new();
+    for (offset, prov) in alloc.provenance().ptrs().iter() {
+        let at = offset.bytes_usize();
+        // The bytes the pointer lies in say how far into its target it points.
+        let into = u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+        let offset = u32::try_from(at).unwrap();
+        if let GlobalAlloc::TypeId { .. } = ctx.tcx().global_alloc(prov.alloc_id()) {
+            // The bytes at this offset are the hash already: only the provenance is dropped.
+            continue;
+        }
+        match allocation_place(prov.alloc_id().0.into(), ctx) {
+            Place::Static(field) | Place::RustStatic(field) => {
+                pointers.push((offset, DataTarget::Static(ctx.alloc_sfld(field)), into));
+            }
+            Place::Function(function) => pointers.push((offset, DataTarget::Function(function), into)),
+            Place::Bytes(target) => pointers.push((offset, DataTarget::Bytes(target), into)),
+            // An allocation of no size is at any address aligned as it asks.
+            Place::Dangling(align) => bytes[at..at + 8].copy_from_slice(&(align + into).to_le_bytes()),
+        }
+    }
+    StaticData {
+        bytes,
+        pointers,
+        align: u32::try_from(alloc.align.bytes().max(1)).unwrap(),
+        writable: alloc.mutability.is_mut(),
+    }
 }
 /// A static made for a part of another static's initialiser that can be written to. It has an address and bytes,
 /// but neither a name nor a Rust type.
@@ -127,14 +153,8 @@ fn bytes_type(alloc: &Allocation, ctx: &mut MethodCompileCtx<'_, '_>) -> Type {
         ..=2 => Int::U16,
         ..=4 => Int::U32,
         ..=8 => Int::U64,
+        // A static that is data is aligned by its own declaration, whatever its type.
         _ => {
-            ctx.tcx().dcx().span_warn(
-                ctx.span(),
-                format!(
-                    "Alloc of align {} required, but that can't be guranteed!",
-                    alloc.align.bytes()
-                ),
-            );
             Int::U64
         }
     };
@@ -152,26 +172,60 @@ fn bytes_type(alloc: &Allocation, ctx: &mut MethodCompileCtx<'_, '_>) -> Type {
     );
     Type::ClassRef(tpe)
 }
-/// Adds a static field and initialized for allocation represented by `alloc_id`.
+/// Where an allocation of the compiler is in the program.
+enum Place {
+    /// A static made for the allocation.
+    Static(StaticFieldDesc),
+    /// A static of the Rust program.
+    RustStatic(StaticFieldDesc),
+    Function(Interned<MethodRef>),
+    /// Bytes with no pointer among them and no alignment to keep.
+    Bytes(Interned<Box<[u8]>>),
+    /// An allocation of no size: any address with this alignment.
+    Dangling(u64),
+}
+/// The address of the allocation `alloc_id`, as a pointer to `tpe` when a static is made for it.
 pub fn add_allocation(
     alloc_id: u64,
     ctx: &mut MethodCompileCtx<'_, '_>,
     tpe: Interned<Type>,
 ) -> Interned<CILNode> {
-    let uint8_ptr = ctx.nptr(Type::Int(Int::U8));
-    let main_module_id = ctx.main_module();
+    match allocation_place(alloc_id, ctx) {
+        Place::Static(field) => {
+            let addr = ctx.static_addr(field);
+            ctx.cast_ptr(addr, tpe)
+        }
+        Place::RustStatic(field) => {
+            let addr = ctx.static_addr(field);
+            ctx.cast_ptr(addr, Int::U8)
+        }
+        Place::Function(function) => {
+            let address = ctx.alloc_node(CILNode::LdFtn(function));
+            ctx.cast_ptr(address, Int::U8)
+        }
+        Place::Bytes(data) => {
+            let tpe = ctx.alloc_type(Type::Int(Int::U8));
+            ctx.alloc_node(Const::ByteBuffer { data, tpe })
+        }
+        Place::Dangling(align) => ctx.alloc_node(Const::USize(align)),
+    }
+}
+/// Finds the allocation `alloc_id` in the program, and puts it there first if this is its first use.
+fn allocation_place(alloc_id: u64, ctx: &mut MethodCompileCtx<'_, '_>) -> Place {
     let const_allocation = match ctx
         .tcx()
         .global_alloc(AllocId(alloc_id.try_into().expect("0 alloc id?")))
     {
         GlobalAlloc::Memory(alloc) => alloc,
-        GlobalAlloc::Static(def_id) => return add_static(def_id, ctx),
+        GlobalAlloc::Static(def_id) => return Place::RustStatic(static_field(def_id, ctx)),
         global_alloc @ GlobalAlloc::VTable(..) => {
+            // A vtable is an allocation of the compiler's own: words, and the addresses of functions.
             let (ty, principal) = global_alloc.unwrap_vtable();
             let ty = ctx.monomorphize(ty);
             let principal = principal
                 .map(|principal| ctx.tcx().instantiate_bound_regions_with_erased(principal));
-            return crate::constant::get_vtable(ctx, ty, principal);
+            let vtable = ctx.tcx().vtable_allocation((ty, principal));
+            return allocation_place(vtable.0.get(), ctx);
         }
         GlobalAlloc::Function { instance } => {
             let call_info = CallInfo::sig_from_instance_(instance, ctx);
@@ -183,87 +237,42 @@ pub fn add_allocation(
                 MethodKind::Static,
                 vec![].into(),
             );
-            let function = ctx.alloc_methodref(function);
-            let address = ctx.alloc_node(CILNode::LdFtn(function));
-            return ctx.cast_ptr(address, Int::U8);
+            return Place::Function(ctx.alloc_methodref(function));
         }
         GlobalAlloc::TypeId { .. } => unreachable!("a type id's allocation has no bytes"),
     };
-
     let const_allocation = const_allocation.inner();
-
     let bytes: &[u8] =
         const_allocation.inspect_with_uninit_and_ptr_outside_interpreter(0..const_allocation.len());
     let align = const_allocation.align.bytes().max(1);
     if const_allocation.len() == 0 {
-        return (ctx.alloc_node(Const::USize(align)));
+        return Place::Dangling(align);
     }
-    // Check if const literal can be used
     if const_allocation.provenance().ptrs().is_empty() && align <= 1 {
-        return (ctx.bytebuffer(bytes, Int::U8));
+        return Place::Bytes(ctx.alloc_const_data(bytes));
     }
-    // Alloc ids are *not* unique across all crates. Adding the hash here ensures we don't overwrite allocations during linking
-    // TODO:consider using something better here / making the hashes stable.
-    // The hash covers the bytes but not what the allocation's pointers point to (two `&str`s of one length
-    // have the same bytes), and the type's number is this crate's own, so the name carries the crate's salt too.
-    let byte_hash = calculate_hash(&bytes);
-    match (align, bytes.len()) {
-        _ => {
-            let alloc_name = format!(
-                "al_{}_{}_{}_{}_{}",
-                encode(ctx.crate_salt()),
-                encode(alloc_id),
-                encode(byte_hash),
-                encode(tpe.inner().into()),
-                const_allocation.len()
-            );
-            let name = ctx.alloc_string(alloc_name.clone());
-            // `tpe` is what the user of the pointer reads through it, which can be smaller than the allocation
-            // (a pointer to the first word of a three-word allocation, for one). The static must hold every
-            // byte the initializer writes, or the write runs over the statics placed after it. So the static
-            // has the asked type only when that type is known to be large enough, and an array as large as
-            // the allocation otherwise.
-            let asked = ctx[tpe];
-            let holds_allocation = ctx
-                .try_sizeof_type(asked)
-                .is_some_and(|size| u64::from(size) >= const_allocation.len() as u64);
-            let stored = if holds_allocation {
-                asked
-            } else {
-                alloc_default_type(alloc_id, ctx)
-            };
-            let field_desc = StaticFieldDesc::new(*ctx.main_module(), name, stored);
-            // The address as the caller asked for it: a pointer to `tpe`.
-            let address = |ctx: &mut MethodCompileCtx<'_, '_>| {
-                let addr = ctx.static_addr(field_desc);
-                if holds_allocation {
-                    addr
-                } else {
-                    ctx.cast_ptr(addr, tpe)
-                }
-            };
-            // Currently, all static fields are in one module. Consider spliting them up.
-
-            let main_module = ctx.class_mut(main_module_id);
-
-            if main_module.has_static_field(name, field_desc.tpe()) {
-                return address(ctx);
-            }
-            ctx.add_static(stored, &*alloc_name, false, main_module_id, None, false);
-
-            let ptr = ctx.static_addr(field_desc);
-            let ptr = ctx.cast_ptr(ptr, Int::U8);
-
-            let initialzer: MethodDefIdx =
-                allocation_initializer_method(const_allocation, &alloc_name, ctx, ptr.into(), true);
-
-            // Calls the static initialzer, and sets the static field to the returned pointer.
-            let root = ctx.alloc_root(cilly::CILRoot::call(*initialzer, []));
-            ctx.add_cctor(&[root]);
-
-            address(ctx)
-        }
+    // Alloc ids are not unique across crates, and two codegen units of a crate each have their own copy of an
+    // allocation. The hash covers the bytes but not what the allocation's pointers point to (two `&str`s of one
+    // length have the same bytes), so the name carries the crate's salt and the id too.
+    let alloc_name = format!(
+        "al_{}_{}_{}_{}",
+        encode(ctx.crate_salt()),
+        encode(alloc_id),
+        encode(calculate_hash(&bytes)),
+        const_allocation.len()
+    );
+    let name = ctx.alloc_string(alloc_name.clone());
+    let stored = bytes_type(const_allocation, ctx);
+    let main_module_id = ctx.main_module();
+    let field = StaticFieldDesc::new(*main_module_id, name, stored);
+    // An allocation can point to itself, or to one that points back: it is in the module before its value is made.
+    if ctx.class_mut(main_module_id).has_static_field(name, stored) {
+        return Place::Static(field);
     }
+    ctx.add_static(stored, &*alloc_name, false, main_module_id, None, false);
+    let data = allocation_data(const_allocation, ctx);
+    ctx.set_static_data(field, data);
+    Place::Static(field)
 }
 pub fn add_const_value(asm: &mut cilly::Assembly, bytes: u128) -> StaticFieldDesc {
     let uint8_ptr = Type::Int(Int::U128);

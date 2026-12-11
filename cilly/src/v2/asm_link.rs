@@ -85,6 +85,33 @@ impl Assembly {
         let tpe = self.translate_type(source, field.tpe());
         StaticFieldDesc::new(owner, name, tpe)
     }
+    /// The data of a static of `source`, pointing to this assembly's own copies of what it pointed to.
+    pub(crate) fn translate_static_data(
+        &mut self,
+        source: &Assembly,
+        data: &super::class::StaticData,
+    ) -> super::class::StaticData {
+        use super::class::DataTarget;
+        let pointers = (data.pointers.iter())
+            .map(|(offset, target, into)| {
+                let target = match target {
+                    DataTarget::Static(field) => {
+                        let field = self.translate_static_field(source, source[*field]);
+                        DataTarget::Static(self.alloc_sfld(field))
+                    }
+                    DataTarget::Function(mref) => {
+                        let mref = self.translate_method_ref(source, &source[*mref]);
+                        DataTarget::Function(self.alloc_methodref(mref))
+                    }
+                    DataTarget::Bytes(bytes) => {
+                        DataTarget::Bytes(self.alloc_const_data(&source.const_data[*bytes]))
+                    }
+                };
+                (*offset, target, *into)
+            })
+            .collect();
+        super::class::StaticData { pointers, ..data.clone() }
+    }
     pub(crate) fn translate_method_ref(
         &mut self,
         source: &Assembly,
@@ -619,6 +646,7 @@ impl Assembly {
                      is_tls,
                      default_value,
                      is_const,
+                     data,
                  }| {
                     let tpe = self.translate_type(source, *tpe);
                     let name = self.alloc_string(source[*name].as_ref());
@@ -628,6 +656,7 @@ impl Assembly {
                         is_tls: *is_tls,
                         default_value: default_value.map(|cst| self.translate_const(source, &cst)),
                         is_const: *is_const,
+                        data: data.as_ref().map(|data| self.translate_static_data(source, data)),
                     }
                 },
             )

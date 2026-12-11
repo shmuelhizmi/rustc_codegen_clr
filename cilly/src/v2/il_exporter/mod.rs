@@ -96,6 +96,7 @@ impl ILExporter {
                 is_tls,
                 is_const,
                 default_value,
+                ..
             } in class_def.static_fields()
             {
                 let name = &asm[*name];

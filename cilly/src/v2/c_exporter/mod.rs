@@ -48,8 +48,11 @@ pub struct CExporter {
     unit: bool,
     /// Whether the C says which Rust line each statement is of. Only debug information reads it.
     source_lines: bool,
-    /// How many functions were given a section of their own (`own_section`).
+    /// How many functions and statics were given a section of their own (`own_section`).
     sections: u32,
+    /// The definitions of the statics that are data. They follow the declarations of the functions, which they
+    /// can point to.
+    data_defs: Vec<u8>,
 }
 /// The C compiler of this crate, when it is not the one `CC` names.
 static UNOPTIMISED_COMPILER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -120,18 +123,97 @@ impl CExporter {
             unit: false,
             source_lines: true,
             sections: 0,
+            data_defs: vec![],
         }
     }
     /// What goes before the definition of a function of an assembly compiled on its own, so that it has a section
     /// to itself and the linker can leave it out of a program that does not use it. An optimising compiler is
     /// asked for that on its command line; tcc has no such option, and is told function by function.
     fn own_section(&mut self) -> String {
+        self.section(".text")
+    }
+    /// What goes before a definition so that it has a section to itself, whose name starts with `kind`.
+    fn section(&mut self, kind: &str) -> String {
         if !(self.unit && Self::is_tcc()) {
             return String::new();
         }
         self.sections += 1;
         // The C library defines `__attribute__` away for a compiler it does not know; this spelling it leaves.
-        format!("__attribute((section(\".text.r{}\"))) ", self.sections)
+        format!("__attribute((section(\"{kind}.r{}\"))) ", self.sections)
+    }
+    /// Declares the static `fname`, whose first value is `data`, as a C structure of its bytes and addresses,
+    /// and writes its definition to `data_defs`.
+    fn export_static_data(
+        &mut self,
+        asm: &Assembly,
+        (storage, fname): (&str, &str),
+        data: &super::class::StaticData,
+        type_defs: &mut impl Write,
+    ) -> std::io::Result<()> {
+        use super::class::DataTarget;
+        let mut pointers = data.pointers.clone();
+        pointers.sort_by_key(|(offset, _, _)| *offset);
+        // The members of the structure, each with the value it starts with when that is not zero.
+        let mut members = Vec::new();
+        let mut at = 0usize;
+        let bytes_member = |members: &mut Vec<(String, Option<String>)>, from: usize, to: usize| {
+            if from == to {
+                return;
+            }
+            let run = &data.bytes[from..to];
+            let used = run.iter().rposition(|byte| *byte != 0).map_or(0, |last| last + 1);
+            let value = (used != 0).then(|| byte_literal(&run[..used]));
+            members.push((format!("uint8_t b{from}[{}]", to - from), value));
+        };
+        for (offset, target, into) in &pointers {
+            let offset = *offset as usize;
+            bytes_member(&mut members, at, offset);
+            let address = match target {
+                DataTarget::Static(field) => {
+                    let field = asm[*field];
+                    let class = &asm[field.owner()];
+                    let name = class_member_name(&asm[class.name()], &escape_nonfn_name(&asm[field.name()]));
+                    format!("&{name}")
+                }
+                DataTarget::Function(mref) => mref_to_name(&asm[*mref], asm),
+                DataTarget::Bytes(bytes) => format!("c_{}", encode(bytes.inner() as u64)),
+            };
+            let value = match into {
+                0 => format!("(void*){address}"),
+                into => format!("(void*)((char*){address} + {into})"),
+            };
+            members.push((format!("void* p{offset}"), Some(value)));
+            at = offset + 8;
+        }
+        bytes_member(&mut members, at, data.bytes.len());
+        let fields: String = members.iter().map(|(member, _)| format!("{member}; ")).collect();
+        let constant = if data.writable { "" } else { "const " };
+        writeln!(
+            type_defs,
+            "struct RCL_LAYOUT({align}) rcl_data_{fname} {{ {fields}}};\n{storage} {constant}struct rcl_data_{fname} {fname};",
+            align = data.align
+        )?;
+        let values: String = (members.iter())
+            .filter_map(|(member, value)| Some((member, value.as_ref()?)))
+            .map(|(member, value)| {
+                let name = member.split([' ', '[']).nth(1).unwrap();
+                format!(".{name} = {value}, ")
+            })
+            .collect();
+        // A static that starts as zeroes is defined by its declaration.
+        if values.is_empty() {
+            return Ok(());
+        }
+        let kind = match (data.writable, pointers.is_empty()) {
+            (true, _) => ".data",
+            (false, true) => ".rodata",
+            (false, false) => ".data.rel.ro",
+        };
+        let section = self.section(kind);
+        writeln!(
+            self.data_defs,
+            "{section}{storage} {constant}struct rcl_data_{fname} {fname} = {{ {values}}};"
+        )
     }
     /// How a function of an assembly compiled on its own is seen by the other objects, as the words that go
     /// before its declaration and its definition.
@@ -818,14 +900,22 @@ impl CExporter {
                 let class = asm[field.owner()].clone();
                 let fname =
                     class_member_name(&asm[class.name()], &escape_nonfn_name(&asm[field.name()]));
-                fname.to_string()
+                if is_data_static(asm, &field) {
+                    format!("(*({}*)&{fname})", nonvoid_c_type(field.tpe(), asm))
+                } else {
+                    fname.to_string()
+                }
             }
             CILNode::LdStaticFieldAddress(static_field_idx) => {
                 let field = asm[static_field_idx];
                 let class = asm[field.owner()].clone();
                 let fname =
                     class_member_name(&asm[class.name()], &escape_nonfn_name(&asm[field.name()]));
-                format!("&{}", fname)
+                if is_data_static(asm, &field) {
+                    format!("(({}*)&{fname})", nonvoid_c_type(field.tpe(), asm))
+                } else {
+                    format!("&{}", fname)
+                }
             }
             CILNode::LdFtn(method) => mref_to_name(&asm[method], asm),
             CILNode::LdTypeToken(type_idx) => format!("{}", type_idx.as_bimap_index()),
@@ -1102,7 +1192,11 @@ impl CExporter {
                 let fname =
                     class_member_name(&asm[class.name()], &escape_nonfn_name(&asm[field.name()]));
                 let val = Self::node_to_string(asm[val].clone(), asm, locals, inputs, sig)?;
-                format!("{fname} = {val};")
+                if is_data_static(asm, &field) {
+                    format!("*({}*)&{fname} = {val};", nonvoid_c_type(field.tpe(), asm))
+                } else {
+                    format!("{fname} = {val};")
+                }
             }
             CILRoot::CpObj { src, dst, tpe } => todo!(),
             CILRoot::Unreachable(string_idx) => {
@@ -1429,6 +1523,7 @@ impl CExporter {
                 is_tls: is_thread_local,
                 is_const,
                 default_value,
+                data,
             } = sttic;
             let fname = escape_nonfn_name(&asm[*sfname]);
             let field_tpe = nonvoid_c_type(*sfield_tpe, asm);
@@ -1444,6 +1539,11 @@ impl CExporter {
             } else {
                 "static"
             };
+            if let Some(data) = data.as_ref().filter(|_| extrn != "extern") {
+                assert!(!*is_thread_local);
+                self.export_static_data(asm, (extrn, &fname), data, type_defs)?;
+                continue;
+            }
             if let Some(default) = default_value {
                 assert!(!*is_thread_local);
 
@@ -1508,6 +1608,10 @@ impl CExporter {
     ) -> std::io::Result<()> {
         let mut asm = asm.clone();
         set_declared_externs(&asm);
+        // A static of another object, or of the program this assembly is a library of, is declared by its type.
+        let unit = self.unit;
+        set_data_statics(&asm, |field| if unit { !asm.is_foreign_static(field.name) } else { !extrn });
+        self.data_defs.clear();
 
         let mut method_defs = Vec::new();
         let mut method_decls = Vec::new();
@@ -1578,6 +1682,7 @@ impl CExporter {
         out.write_all(b"\n/*END OF TYPEDEFS*/\n")?;
         out.write_all(&method_decls)?;
         out.write_all(b"\n/*END OF METHODECLS*/\n")?;
+        out.write_all(&self.data_defs)?;
         out.write_all(&method_defs)?;
         if self.unit {
             // What this object has to run before the program does: `main` runs it for every object.

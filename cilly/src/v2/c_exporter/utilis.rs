@@ -110,6 +110,41 @@ thread_local! {
     static DECLARED_EXTERNS: std::cell::RefCell<Option<FxHashMap<ExternKey, Option<u32>>>> =
         const { std::cell::RefCell::new(None) };
 }
+thread_local! {
+    /// The statics of the exported assembly that are C data of another type than their own (`set_data_statics`).
+    static DATA_STATICS: std::cell::RefCell<FxHashSet<super::super::Interned<super::super::IString>>> =
+        std::cell::RefCell::new(FxHashSet::default());
+}
+/// Records which statics of the main module the exported program defines as data: C knows each as a structure
+/// of bytes and addresses, so the code that names one reads it through a pointer to its own type.
+pub(super) fn set_data_statics(asm: &Assembly, defines: impl Fn(&super::super::class::StaticFieldDef) -> bool) {
+    let names = (asm.class_defs().values())
+        .filter(|class| &asm[class.name()] == MAIN_MODULE)
+        .flat_map(|main_module| main_module.static_fields())
+        .filter(|field| field.data.is_some() && defines(field))
+        .map(|field| field.name)
+        .collect();
+    DATA_STATICS.with(|statics| *statics.borrow_mut() = names);
+}
+/// Whether the static `field` is defined as data (`set_data_statics`).
+pub(super) fn is_data_static(asm: &Assembly, field: &super::super::StaticFieldDesc) -> bool {
+    &asm[asm[field.owner()].name()] == MAIN_MODULE
+        && DATA_STATICS.with(|statics| statics.borrow().contains(&field.name()))
+}
+/// A string literal that holds `bytes`: an array of bytes can start with it, and the rest of the array is zero.
+pub(super) fn byte_literal(bytes: &[u8]) -> String {
+    let mut literal = String::with_capacity(bytes.len() + 2);
+    literal.push('"');
+    for byte in bytes {
+        match byte {
+            // A question mark can start a trigraph, and the rest are the literal's own.
+            b' '..=b'~' if !matches!(byte, b'"' | b'\\' | b'?') => literal.push(*byte as char),
+            _ => literal.push_str(&format!("\\{byte:03o}")),
+        }
+    }
+    literal.push('"');
+    literal
+}
 type ExternKey = (
     super::super::Interned<super::super::IString>,
     super::super::Interned<super::super::FnSig>,

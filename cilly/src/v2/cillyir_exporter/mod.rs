@@ -52,7 +52,7 @@ impl Exporter for CillyIRExpoter {
             let static_fields: String = def
                 .static_fields()
                 .iter()
-                .map(|StaticFieldDef { tpe, name, is_tls,default_value,is_const }| {
+                .map(|StaticFieldDef { tpe, name, is_tls,default_value,is_const, .. }| {
                     let tpe = tpe_to(tpe, asm);
                     let name = &asm[*name];
                     format!("({tpe},{{asm.alloc_string({name:?})}},{is_tls},{default_value:?},{is_const})")

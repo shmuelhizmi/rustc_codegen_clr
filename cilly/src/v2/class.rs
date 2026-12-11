@@ -446,13 +446,40 @@ impl ClassRef {
         self.generics = generics.into();
     }
 }
-#[derive(Hash, Eq, Clone, Debug, Serialize, Deserialize)]
+/// What the data of a static points to, at one of its words.
+#[derive(Hash, PartialEq, Eq, Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum DataTarget {
+    Static(Interned<super::StaticFieldDesc>),
+    Function(Interned<super::MethodRef>),
+    Bytes(Interned<Box<[u8]>>),
+}
+/// The value a static has when the program starts, as the program's file holds it: no code runs to make it, and
+/// a linker leaves out a static (and what only it points to) that the program does not use.
+#[derive(Hash, PartialEq, Eq, Clone, Debug, Serialize, Deserialize)]
+pub struct StaticData {
+    /// Every byte of the static. The eight at the offset of a pointer are not read.
+    pub bytes: Box<[u8]>,
+    /// The words that hold an address: the offset of each, what it points to, and how far into it.
+    pub pointers: Vec<(u32, DataTarget, u64)>,
+    pub align: u32,
+    /// Whether the program may write to the static.
+    pub writable: bool,
+}
+#[derive(Eq, Clone, Debug, Serialize, Deserialize)]
 pub struct StaticFieldDef {
     pub tpe: Type,
     pub name: Interned<IString>,
     pub is_tls: bool,
     pub default_value: Option<Const>,
     pub is_const: bool,
+    pub data: Option<StaticData>,
+}
+/// A static is one static whichever crate's copy of its first value is kept: every crate that names a static of
+/// another computes the same value for it.
+impl std::hash::Hash for StaticFieldDef {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        (self.tpe, self.name, self.is_tls, self.is_const).hash(state);
+    }
 }
 impl PartialEq for StaticFieldDef {
     fn eq(&self, other: &Self) -> bool {
@@ -741,6 +768,7 @@ fn has_explicit_layout() {
                 is_tls: false,
                 default_value: None,
                 is_const: false,
+                data: None,
             }],
             Access::Extern,
             None,

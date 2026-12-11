@@ -509,6 +509,7 @@ impl Assembly {
                 is_tls: thread_local,
                 default_value,
                 is_const,
+                data: None,
             })
         {
             self.class_mut(in_class)
@@ -519,10 +520,21 @@ impl Assembly {
                     is_tls: thread_local,
                     default_value,
                     is_const,
+                    data: None,
                 });
         }
 
         idx
+    }
+    /// Gives the static `field` the value it has when the program starts.
+    pub fn set_static_data(&mut self, field: StaticFieldDesc, data: super::class::StaticData) {
+        let class = self
+            .class_ref_to_def(field.owner())
+            .expect("a static with data is defined by this assembly");
+        let def = (self.class_mut(class).static_fields_mut().iter_mut())
+            .find(|def| def.name == field.name() && def.tpe == field.tpe())
+            .expect("a static is added before it is given data");
+        def.data = Some(data);
     }
     /// Says this assembly is compiled on its own, as one object file of a program.
     pub fn set_unit(&mut self) {
@@ -1030,6 +1042,18 @@ impl Assembly {
             .filter(|(_, def)| def.access().is_extern())
             .map(|(idx, _)| *idx)
             .collect();
+        // A function a static's data points to is alive: no code names it.
+        previosly_ressurected.extend(
+            (self.class_defs.values())
+                .flat_map(|class| class.static_fields())
+                .filter_map(|field| field.data.as_ref())
+                .flat_map(|data| &data.pointers)
+                .filter_map(|(_, target, _)| match target {
+                    super::class::DataTarget::Function(mref) => Some(MethodDefIdx::from_raw(*mref)),
+                    _ => None,
+                })
+                .filter(|def| self.method_defs.contains_key(def)),
+        );
         let mut to_resurrect: FxHashSet<MethodDefIdx> = FxHashSet::default();
         let mut alive: FxHashSet<MethodDefIdx> = FxHashSet::default();
         // If only cleaning up imports, assume all non-import fns are alive.
@@ -1702,7 +1726,7 @@ impl Assembly {
         self.add_static(Type::Void, "global_void", false, main, None, true)
     }
 
-    pub(crate) fn alloc_const_data(&mut self, data: &[u8]) -> Interned<Box<[u8]>> {
+    pub fn alloc_const_data(&mut self, data: &[u8]) -> Interned<Box<[u8]>> {
         self.const_data.alloc(data.into())
     }
 
