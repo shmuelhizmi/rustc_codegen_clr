@@ -1,11 +1,11 @@
 //! Inline assembly. The few instructions programs reach on every path are answered in C, so that any C compiler
-//! takes them. The instructions that ask the processor what it can do are answered instead of run: every register
-//! they fill reads zero, which says a processor with no optional feature. A crate that asks before it uses vector
-//! instructions then takes its plain code. `lock not` on a word in memory, which crates run as a cheap full
-//! memory barrier, is a function of the C header, and so is `syscall`, which goes through the C library's
-//! function of that name. Assembly with no instruction at all, which crates write to keep a value from the
-//! optimiser, only hands each value it takes to where it gives it back. Any other x86 assembly becomes a C
-//! function of its own whose body is the assembly as GNU C writes it (`gnu_asm`); a C compiler with no assembler
+//! takes them. The instructions that ask the processor what it can do, `cpuid` and `xgetbv`, are functions of the
+//! C header, which run them and leave out of the answer what the header has no C for: a crate that asks before it
+//! uses vector instructions then takes code this backend can run. `lock not` on a word in memory, which crates run
+//! as a cheap full memory barrier, is a function of the C header too, and so is `syscall`, which goes through the
+//! C library's function of that name. Assembly with no instruction at all, which crates write to keep a value
+//! from the optimiser, only hands each value it takes to where it gives it back. Any other x86 assembly becomes a
+//! C function of its own whose body is the assembly as GNU C writes it (`gnu_asm`); a C compiler with no assembler
 //! for it ends the program where the function is called, and so does assembly this cannot write.
 use crate::assembly::MethodCompileCtx;
 use cilly::{
@@ -17,8 +17,6 @@ use rustc_codegen_clr_type::GetTypeExt;
 use rustc_codgen_clr_operand::{handle_operand, operand_address};
 use rustc_middle::mir::{BasicBlock, InlineAsmOperand};
 
-/// The instructions that only ask the processor about itself.
-const QUERIES: [&str; 2] = ["cpuid", "xgetbv"];
 pub fn inline_asm<'tcx>(
     (template, options): (&[InlineAsmTemplatePiece], InlineAsmOptions),
     operands: &[InlineAsmOperand<'tcx>],
@@ -54,40 +52,17 @@ pub fn inline_asm<'tcx>(
         trees.push(continue_at(targets, ctx));
         return trees;
     }
-    let is_query = words.iter().any(|word| QUERIES.contains(word));
-    if !is_query {
-        let Some(call) = gnu_asm((template, options), operands, ctx) else {
-            let message = format!("Assembly the backend cannot write in C: {}", text.trim());
-            eprintln!("{message}");
-            return vec![V1Root::throw(&message, ctx).into()];
-        };
+    if let Some(call) = query(&words, operands, ctx) {
         trees.push(call.into());
         trees.push(continue_at(targets, ctx));
         return trees;
     }
-    for operand in operands {
-        let (InlineAsmOperand::Out {
-            place: Some(place), ..
-        }
-        | InlineAsmOperand::InOut {
-            out_place: Some(place),
-            ..
-        }) = operand
-        else {
-            continue;
-        };
-        let ty = ctx.monomorphize(place.ty(ctx.body(), ctx.tcx()).ty);
-        let size = ctx.layout_of(ty).size.bytes();
-        let address = place_address(place, ctx).cast_ptr(ctx.nptr(Type::Int(Int::U8)));
-        trees.push(
-            V1Root::InitBlk {
-                dst: Box::new(address),
-                val: Box::new(V1Node::V2(ctx.alloc_node(Const::U8(0)))),
-                count: Box::new(V1Node::V2(ctx.alloc_node(Const::USize(size)))),
-            }
-            .into(),
-        );
-    }
+    let Some(call) = gnu_asm((template, options), operands, ctx) else {
+        let message = format!("Assembly the backend cannot write in C: {}", text.trim());
+        eprintln!("{message}");
+        return vec![V1Root::throw(&message, ctx).into()];
+    };
+    trees.push(call.into());
     trees.push(continue_at(targets, ctx));
     trees
 }
@@ -172,6 +147,58 @@ fn lock_not<'tcx>(
         site: ctx.alloc_methodref(flip),
         args: [at].into(),
     })
+}
+/// `cpuid`, alone or between the two instructions that keep `rbx` for the compiler, and `xgetbv`: the call of the
+/// header function that runs it. It gets the values of the registers the instruction reads, zero for one the
+/// assembly does not fill, and the places of the registers it writes, null for one nobody reads. The one operand
+/// that is in no register of its own is the one `rbx` is moved to. None for assembly of another shape.
+fn query<'tcx>(
+    words: &[&str],
+    operands: &[InlineAsmOperand<'tcx>],
+    ctx: &mut MethodCompileCtx<'tcx, '_>,
+) -> Option<V1Root> {
+    // The registers read and the registers written, in the order of the header function's parameters.
+    let (name, read, written): (_, &[&str], &[&str]) = match words {
+        ["cpuid"] | ["mov", "rbx", "cpuid", "xchg", "rbx"] => ("rcl_asm_cpuid", &["ax", "cx"], &["ax", "bx", "cx", "dx"]),
+        ["xgetbv"] => ("rcl_asm_xgetbv", &["cx"], &["ax", "dx"]),
+        _ => return None,
+    };
+    let void_ptr = ctx.nptr(Type::Void);
+    let mut values: Vec<Option<V1Node>> = vec![None; read.len()];
+    let mut places: Vec<Option<V1Node>> = vec![None; written.len()];
+    for operand in operands {
+        let (reg, value, place) = match operand {
+            InlineAsmOperand::In { reg, value } => (*reg, Some(value), None),
+            InlineAsmOperand::InOut { reg, in_value, out_place, .. } => (*reg, Some(in_value), *out_place),
+            InlineAsmOperand::Out { reg, place, .. } => (*reg, None, *place),
+            _ => return None,
+        };
+        let register = register(reg).unwrap_or_else(|| "bx".into());
+        if let Some(value) = value {
+            let slot = read.iter().position(|read| *read == register.as_str())?;
+            values[slot] = Some(cilly::conv_u32!(handle_operand(value, ctx)));
+        }
+        if let Some(place) = place {
+            let slot = written.iter().position(|written| *written == register.as_str())?;
+            let ty = ctx.monomorphize(place.ty(ctx.body(), ctx.tcx()).ty);
+            if ctx.layout_of(ty).size.bytes() != 4 {
+                return None;
+            }
+            places[slot] = Some(place_address(&place, ctx).cast_ptr(void_ptr));
+        }
+    }
+    let u32_tpe = Type::Int(Int::U32);
+    let inputs: Vec<Type> = (read.iter().map(|_| u32_tpe)).chain(written.iter().map(|_| void_ptr)).collect();
+    let main = *ctx.main_module();
+    let function = MethodRef::new(main, ctx.alloc_string(name), ctx.sig(inputs, Type::Void), MethodKind::Static, vec![].into());
+    let mut args: Vec<V1Node> = Vec::new();
+    for value in values {
+        args.push(value.unwrap_or_else(|| V1Node::V2(ctx.alloc_node(Const::U32(0)))));
+    }
+    for place in places {
+        args.push(place.unwrap_or_else(|| V1Node::V2(ctx.alloc_node(Const::USize(0))).cast_ptr(void_ptr)));
+    }
+    Some(V1Root::Call { site: ctx.alloc_methodref(function), args: args.into() })
 }
 /// The registers a system call takes its number and its six arguments in, in the order of the header function.
 const SYSCALL_INPUTS: [&str; 7] = ["ax", "di", "si", "dx", "r10", "r8", "r9"];

@@ -85,7 +85,8 @@ const OPERATIONS: &[(&str, &str, Named)] = &[
     ("simd_reduce_all", "reduce_all", Named::Operand(0)),
 ];
 /// The x86 instructions LLVM has intrinsics of its own for, by LLVM's names without `llvm.x86.` and with `_` for
-/// each `.`. The header function of each is `rcl_simd_x86_` and this name.
+/// each `.`. The header function of each is `rcl_simd_x86_` and this name. They are the ones of SSE and SSE2,
+/// which every x86-64 processor has, and the later ones the header's `cpuid` says the processor has.
 const X86: &[&str] = &[
     "sse_cmp_ps",
     "sse_cmp_ss",
@@ -129,6 +130,65 @@ const X86: &[&str] = &[
     "sse2_psrl_q",
     "sse2_psra_w",
     "sse2_psra_d",
+    "sse3_ldu_dq",
+    "ssse3_pshuf_b_128",
+    "ssse3_pmadd_ub_sw_128",
+    "sse42_crc32_32_8",
+    "sse42_crc32_32_16",
+    "sse42_crc32_32_32",
+    "sse42_crc32_64_64",
+    "avx_ldu_dq_256",
+    "avx2_pshuf_b",
+    "avx2_permd",
+    "avx2_permps",
+    "avx2_pmadd_wd",
+    "avx2_pmadd_ub_sw",
+    "avx2_psad_bw",
+    "avx2_psllv_d",
+    "avx2_psllv_d_256",
+    "avx2_psllv_q",
+    "avx2_psllv_q_256",
+    "avx2_psrlv_d",
+    "avx2_psrlv_d_256",
+    "avx2_psrlv_q",
+    "avx2_psrlv_q_256",
+    "avx2_psrav_d",
+    "avx2_psrav_d_256",
+    "avx2_gather_d_d",
+    "avx2_gather_d_d_256",
+    "avx2_gather_d_q",
+    "avx2_gather_d_q_256",
+    "avx2_gather_q_d_256",
+    "avx2_gather_q_q",
+    "avx2_gather_q_q_256",
+    "avx2_gather_d_ps",
+    "avx2_gather_d_ps_256",
+    "avx2_gather_d_pd",
+    "avx2_gather_d_pd_256",
+    "avx2_gather_q_ps_256",
+    "avx2_gather_q_pd",
+    "avx2_gather_q_pd_256",
+    "bmi_pext_32",
+    "bmi_pext_64",
+    "bmi_pdep_32",
+    "bmi_pdep_64",
+    "pclmulqdq",
+    "aesni_aesenc",
+    "aesni_aesenclast",
+    "aesni_aesdec",
+    "aesni_aesdeclast",
+    "aesni_aesimc",
+    "aesni_aeskeygenassist",
+    "sha1rnds4",
+    "sha1nexte",
+    "sha1msg1",
+    "sha1msg2",
+    "sha256rnds2",
+    "sha256msg1",
+    "sha256msg2",
+    "xgetbv",
+    "rdtsc",
+    "rdtscp",
 ];
 /// The comparisons of the first elements of two vectors that give an integer: `sse_comieq_ss` and the like.
 fn x86_scalar_comparisons() -> impl Iterator<Item = String> {
@@ -246,7 +306,8 @@ pub fn elementwise(asm: &mut Assembly, patcher: &mut MissingMethodPatcher) {
             };
             let result = asm.alloc_node(CILNode::LdLocA(0));
             let operands = operand_addresses(asm, inputs.len());
-            let counts = (count(inputs[0]), count(output));
+            // An instruction that takes nothing, the count of cycles, has no first operand to count.
+            let counts = (inputs.first().map_or(1, |first| count(*first)), count(output));
             let call = header_call(asm, &function, result, &operands, counts);
             body(asm, vec![call], &[output])
         };
