@@ -204,8 +204,16 @@ pub fn handle_rvalue<'tcx>(
             // If something breaks in the fututre, this is a place that needs checking.
             let target = ctx.monomorphize(*target);
             let target = ctx.type_from_cache(target);
-            // Cast from usize/isize to any *T is a NOP, so we just have to load the operand.
-            (vec![], handle_operand(operand, ctx).cast_ptr(target))
+            // A word becomes a pointer as it is. An integer of another type is first the word it converts to.
+            let source = ctx.monomorphize(operand.ty(ctx.body(), ctx.tcx()));
+            let source = ctx.type_from_cache(source);
+            let value = handle_operand(operand, ctx);
+            let word = match source {
+                Type::Int(Int::USize | Int::ISize) => value,
+                Type::Int(_) => crate::casts::int_to_int(source, Type::Int(Int::USize), value, ctx),
+                _ => value,
+            };
+            (vec![], word.cast_ptr(target))
         }
         Rvalue::Cast(CastKind::PointerExposeProvenance, operand, target) => {
             //FIXME: the documentation of this cast(https://doc.rust-lang.org/nightly/std/primitive.pointer.html#method.expose_addrl) is a bit confusing,
