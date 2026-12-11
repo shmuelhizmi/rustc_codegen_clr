@@ -258,8 +258,35 @@ pub fn adt_name<'tcx>(
     // Using formating preserves the generic hash.
     let demangled = format!("{demangled}");
     // Replace Rust namespace(module) spearators with C# ones.
-    let dotnet_class_name = demangled.replace("::", ".");
+    let mut dotnet_class_name = demangled.replace("::", ".");
+    // Two items can share a path: each `const _` of a module, each block of a function that declares a type
+    // of one name. The demangled name leaves out what tells them apart, so a type that is such an item, or
+    // has one among its arguments, is named with the hash of the whole type as well.
+    let ty = Ty::new_adt(tcx, adt, gargs);
+    if ty.walk().any(|arg| shares_its_path(arg, tcx)) {
+        let hash = tcx.type_id_hash(ty).as_u128();
+        dotnet_class_name.push_str(&format!(".h{hash:032x}"));
+    }
     escape_class_name(&dotnet_class_name)
+}
+/// Checks if a generic argument is a type whose path does not name it alone.
+fn shares_its_path<'tcx>(arg: GenericArg<'tcx>, tcx: TyCtxt<'tcx>) -> bool {
+    let Some(ty) = arg.as_type() else {
+        return false;
+    };
+    let def = match ty.kind() {
+        TyKind::Adt(def, _) => def.did(),
+        TyKind::FnDef(def, _) | TyKind::Foreign(def) => *def,
+        TyKind::Dynamic(predicates, _) => match predicates.principal_def_id() {
+            Some(def) => def,
+            None => return false,
+        },
+        _ => return false,
+    };
+    tcx.def_path(def)
+        .data
+        .iter()
+        .any(|part| part.disambiguator != 0)
 }
 // WARNING: this is *wrong*: For some reason, `Instance::try_resolve` should not operate on structs(why?), and this just silences the newly introduced warning.
 pub fn instance_try_resolve<'tcx>(
