@@ -29,6 +29,17 @@ fn main() {
         test_eq!(*(alloc as *mut u32), 0xDEAD_C0FE);
         *(alloc as *mut u64) = black_box(0xBEFF_C0FE_DEAD_BABE);
         test_eq!(*(alloc as *mut u64), 0xBEFF_C0FE_DEAD_BABE);
+        shrink(8);
+        shrink(64);
         __rust_dealloc(alloc, 8, 8);
     }
+}
+/// An allocation that shrinks keeps the bytes that still fit, whatever its alignment.
+unsafe fn shrink(align: usize) {
+    let alloc = __rust_alloc(4096, align);
+    *(alloc as *mut u64) = black_box(0xBEFF_C0FE_DEAD_BABE);
+    let alloc = __rust_realloc(alloc, 4096, align, 8);
+    test_eq!(*(alloc as *mut u64), 0xBEFF_C0FE_DEAD_BABE);
+    test_eq!(alloc as usize % align, 0);
+    __rust_dealloc(alloc, 8, align);
 }

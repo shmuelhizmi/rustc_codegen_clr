@@ -336,42 +336,33 @@ fn insert_rust_realloc(asm: &mut Assembly, patcher: &mut MissingMethodPatcher, u
                 target: Int::USize,
                 extend: super::cilnode::ExtendKind::ZeroExtend,
             });
+            // The C runtime resizes in place when the alignment allows it, and otherwise copies the smaller of the
+            // two sizes.
             let void_ptr = asm.nptr(Type::Void);
-            let mm_malloc_sig = asm.sig([Type::Int(Int::USize), Type::Int(Int::USize)], void_ptr);
-            // 1. call _mm_malloc
-            let aligned_realloc = asm.alloc_string("_mm_malloc");
+            let word = Type::Int(Int::USize);
+            let sig = asm.sig([void_ptr, word, word, word], void_ptr);
+            let name = asm.alloc_string("rcl_realloc");
             let main_module = asm.main_module();
-            let _mm_malloc = asm.alloc_methodref(MethodRef::new(
+            let realloc = asm.alloc_methodref(MethodRef::new(
                 *main_module,
-                aligned_realloc,
-                mm_malloc_sig,
+                name,
+                sig,
                 MethodKind::Static,
                 [].into(),
             ));
-            let _mm_malloc = asm.alloc_node(CILNode::call(_mm_malloc, [new_size, align]));
-            let call_mm_malloc = asm.alloc_root(CILRoot::StLoc(0, _mm_malloc));
-            // 2. memcpy the buffer.
-            let buff = asm.alloc_node(CILNode::LdLoc(0));
-            let copy = asm.alloc_root(CILRoot::CpBlk(Box::new((buff, ptr, old_size))));
-            // 3. free the old buffer
-            let aligned_free = asm.alloc_string("_mm_free");
-            let mm_free_sig = asm.sig([void_ptr], Type::Void);
-            let aligned_free = asm.alloc_methodref(MethodRef::new(
-                *main_module,
-                aligned_free,
-                mm_free_sig,
-                MethodKind::Static,
-                [].into(),
-            ));
-            let call_aligned_free = asm.alloc_root(CILRoot::call(aligned_free, [ptr]));
-            let ret = asm.alloc_root(CILRoot::Ret(buff));
+            let resized = asm.alloc_node(CILNode::call(realloc, [ptr, old_size, align, new_size]));
+            // The caller's declaration says what the pointer points at.
+            let resized = match *asm[asm[mref].sig()].output() {
+                Type::Ptr(pointee) => asm.alloc_node(CILNode::PtrCast(
+                    resized,
+                    Box::new(super::cilnode::PtrCastRes::Ptr(pointee)),
+                )),
+                _ => resized,
+            };
+            let ret = asm.alloc_root(CILRoot::Ret(resized));
             MethodImpl::MethodBody {
-                blocks: vec![BasicBlock::new(
-                    vec![call_mm_malloc, copy, call_aligned_free, ret],
-                    0,
-                    None,
-                )],
-                locals: vec![(None, asm.alloc_type(void_ptr))],
+                blocks: vec![BasicBlock::new(vec![ret], 0, None)],
+                locals: vec![],
             }
         };
         patcher.insert(name, Box::new(generator));

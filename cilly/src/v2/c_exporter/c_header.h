@@ -142,6 +142,19 @@ static inline void* System_Runtime_InteropServices_NativeMemory_AlignedAllocusiz
     return aligned_alloc(align, size);
 }
 #define System_Runtime_InteropServices_NativeMemory_AlignedFreepvv free
+/* Resizes an allocation of the Rust allocator. Every allocation comes from the C allocator, so one whose alignment
+   the C allocator gives anyway is resized by it; a stricter one moves, keeping the bytes both sizes have. */
+static inline void *rcl_realloc(void *ptr, size_t old_size, size_t align, size_t new_size)
+{
+    if (align <= 2 * sizeof(void *))
+        return realloc(ptr, new_size);
+    void *moved = _mm_malloc(new_size, align);
+    if (moved == (void *)0)
+        return moved;
+    memcpy(moved, ptr, old_size < new_size ? old_size : new_size);
+    _mm_free(ptr);
+    return moved;
+}
 static inline void *System_Runtime_InteropServices_NativeMemory_AlignedReallocpvusizeuspv(void *ptr, uintptr_t size, uintptr_t align)
 {
     void *new_buff = aligned_alloc(align, size);
