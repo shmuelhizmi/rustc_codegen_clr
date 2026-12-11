@@ -46,7 +46,6 @@ fn create_const_from_data<'tcx>(
     offset_bytes: u64,
     ctx: &mut MethodCompileCtx<'tcx, '_>,
 ) -> Interned<CILNode> {
-    let _ = offset_bytes;
     let ty = ctx.monomorphize(ty);
     let tpe = ctx.type_from_cache(ty);
     let tpe_idx = ctx.alloc_type(tpe);
@@ -57,6 +56,8 @@ fn create_const_from_data<'tcx>(
         let mut bytes: Vec<u8> = const_allocation
             .inspect_with_uninit_and_ptr_outside_interpreter(0..const_allocation.len())
             .into();
+        // The value starts `offset_bytes` into the allocation: a field read out of a constant.
+        bytes.drain(..usize::try_from(offset_bytes).unwrap());
         // Right aligment, fits, and has no pointers - can be a scalar.
         if align <= 8 && bytes.len() <= 16 && const_allocation.provenance().ptrs().is_empty() {
             while bytes.len() < 16 {
@@ -70,6 +71,7 @@ fn create_const_from_data<'tcx>(
         let ty = ctx.monomorphize(ty);
 
         let tpe = ctx.type_from_cache(ty);
+        let ptr = at_offset(ptr, offset_bytes, ctx);
         let ptr = ctx.cast_ptr(ptr, tpe);
         if align.is_none() {
             return ctx.load(ptr, tpe);
@@ -80,8 +82,21 @@ fn create_const_from_data<'tcx>(
     }
 
     let ptr = add_allocation(alloc_id.0.into(), ctx, tpe_idx);
+    let ptr = at_offset(ptr, offset_bytes, ctx);
     let ptr = ctx.cast_ptr(ptr, tpe);
     return ctx.load(ptr, tpe);
+}
+/// The address `offset_bytes` after the start of an allocation.
+fn at_offset(
+    start: Interned<CILNode>,
+    offset_bytes: u64,
+    ctx: &mut MethodCompileCtx<'_, '_>,
+) -> Interned<CILNode> {
+    if offset_bytes == 0 {
+        return start;
+    }
+    let first = ctx.cast_ptr(start, Type::Int(Int::U8));
+    ctx.offset(first, Const::USize(offset_bytes), Type::Int(Int::U8))
 }
 fn alloc_align_size(alloc_id: u64, ctx: &mut MethodCompileCtx<'_, '_>) -> (u64, u64) {
     let global_alloc = ctx
