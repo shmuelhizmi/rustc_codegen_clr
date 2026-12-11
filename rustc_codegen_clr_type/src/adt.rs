@@ -4,7 +4,8 @@ use rustc_abi::{FieldIdx, FieldsShape, Layout, LayoutData, VariantIdx, Variants}
 use rustc_codegen_clr_ctx::MethodCompileCtx;
 use rustc_span::span_bug;
 use rustc_middle::ty::List;
-use rustc_middle::ty::{AdtDef, GenericArg, Ty, TyKind};
+use rustc_middle::ty::layout::LayoutCx;
+use rustc_middle::ty::{AdtDef, GenericArg, Ty, TyKind, TypingEnv};
 pub fn enum_variant_offsets(_: AdtDef, layout: Layout, vidix: VariantIdx) -> FieldOffsetIterator {
     FieldOffsetIterator::fields(get_variant_at_index(vidix, (*layout.0).clone()))
 }
@@ -144,12 +145,68 @@ pub fn get_variant_at_index(
         Variants::Empty => todo!("Empty variants have no variants."),
     }
 }
+/// A local a coroutine keeps while it is suspended in one of its states.
+pub struct StateField<'tcx> {
+    /// The state, which the layout calls a variant.
+    pub state: u32,
+    /// The index of the field among those of its state.
+    pub index: u32,
+    pub ty: Ty<'tcx>,
+    /// Where the field lies in the coroutine. Fields of different states share memory.
+    pub offset: u32,
+}
+impl StateField<'_> {
+    /// The name of the field in the class of its coroutine.
+    #[must_use]
+    pub fn name(state: u32, index: u32) -> String {
+        format!("s{state}_f{index}")
+    }
+}
+/// The fields of every state of a coroutine. What it captured and its tag are not among them: they are fields
+/// of the coroutine itself.
+pub fn coroutine_state_fields<'tcx>(
+    coroutine: Ty<'tcx>,
+    ctx: &mut MethodCompileCtx<'tcx, '_>,
+) -> Vec<StateField<'tcx>> {
+    let layout = ctx.layout_of(coroutine);
+    let cx = LayoutCx::new(ctx.tcx(), TypingEnv::fully_monomorphized());
+    let Variants::Multiple { variants, .. } = &layout.variants else {
+        return vec![];
+    };
+    let mut fields = Vec::new();
+    for state in variants.indices() {
+        let state_layout = layout.for_variant(&cx, state);
+        for index in 0..state_layout.fields.count() {
+            fields.push(StateField {
+                state: state.as_u32(),
+                index: u32::try_from(index).expect("a state has fewer than 2^32 fields"),
+                ty: state_layout.field(&cx, index).ty,
+                offset: u32::try_from(state_layout.fields.offset(index).bytes())
+                    .expect("a coroutine is smaller than 2^32 bytes"),
+            });
+        }
+    }
+    fields
+}
 pub fn enum_field_descriptor<'tcx>(
     owner_ty: Ty<'tcx>,
     field_idx: u32,
     variant_idx: u32,
     ctx: &mut MethodCompileCtx<'tcx, '_>,
 ) -> Interned<FieldDesc> {
+    if let TyKind::Coroutine(..) = owner_ty.kind() {
+        let layout = ctx.layout_of(owner_ty);
+        let cx = LayoutCx::new(ctx.tcx(), TypingEnv::fully_monomorphized());
+        let state = layout.for_variant(&cx, VariantIdx::from_u32(variant_idx));
+        let field_ty = ctx.monomorphize(state.field(&cx, field_idx as usize).ty);
+        let field_ty = ctx.type_from_cache(field_ty);
+        let owner = ctx
+            .type_from_cache(owner_ty)
+            .as_class_ref()
+            .expect("a coroutine with a state holds something");
+        let name = ctx.alloc_string(StateField::name(variant_idx, field_idx));
+        return ctx.alloc_field(FieldDesc::new(owner, name, field_ty));
+    }
     let (adt, subst) = as_adt(owner_ty).expect("Tried to get a field of a non ADT type!");
     let variant = adt
         .variants()

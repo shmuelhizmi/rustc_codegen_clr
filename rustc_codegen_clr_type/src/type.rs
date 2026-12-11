@@ -326,7 +326,26 @@ pub fn get_type<'tcx>(ty: Ty<'tcx>, ctx: &mut MethodCompileCtx<'tcx, '_>) -> Typ
             if ctx.class_ref_to_def(cref).is_none() {
                 let mut type_def = closure_typedef(&fields, layout.layout, ctx, name);
                 handle_tag(&layout.layout, ctx, ty, type_def.fields_mut());
-                ctx.class_def(type_def);
+                // The class is known before the fields of its states are: a state can hold a pointer to the
+                // coroutine it belongs to (a boxed recursive call), whose type is then found, not made again.
+                let def = ctx
+                    .class_def(type_def)
+                    .expect("a coroutine holds no managed reference");
+                let mut state_fields = Vec::new();
+                for field in crate::adt::coroutine_state_fields(ty, ctx) {
+                    let tpe = get_type(field.ty, ctx);
+                    if tpe == Type::Void {
+                        continue;
+                    }
+                    let name = crate::adt::StateField::name(field.state, field.index);
+                    state_fields.push((tpe, ctx.alloc_string(name), Some(field.offset)));
+                }
+                if !state_fields.is_empty() {
+                    let def = ctx.class_mut(def);
+                    def.fields_mut().extend(state_fields);
+                    // States share memory.
+                    def.fields_overlap();
+                }
             }
 
             Type::ClassRef(cref)

@@ -636,6 +636,10 @@ impl ClassDef {
     pub fn has_nonveralpping_layout(&self) -> bool {
         self.has_nonveralpping_layout
     }
+    /// Says some fields of this class lie over others.
+    pub fn fields_overlap(&mut self) {
+        self.has_nonveralpping_layout = false;
+    }
     /*
     /// Optimizes this class definition, consuming fuel
     pub fn opt(&mut self, fuel: &mut OptFuel, asm: &mut Assembly, cache: &mut SideEffectInfoCache) {
