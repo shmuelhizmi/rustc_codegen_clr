@@ -91,8 +91,11 @@ pub fn place_address<'a>(place: &Place<'a>, ctx: &mut MethodCompileCtx<'a, '_>) 
     let layout = ctx.layout_of(place_ty);
     if layout.is_zst() {
         let place_type = ctx.type_from_cache(place_ty);
-        return V1Node::V2(ctx.alloc_node(Const::USize(layout.align.abi.bytes())))
-            .cast_ptr(ctx.nptr(place_type));
+        let address = match zero_sized_address(place, ctx) {
+            Some(address) => address,
+            None => ctx.alloc_node(Const::USize(layout.align.abi.bytes())),
+        };
+        return V1Node::V2(address).cast_ptr(ctx.nptr(place_type));
     }
     if place.projection.is_empty() {
         let loc_ty = ctx.monomorphize(ctx.body().local_decls[place.local].ty);
@@ -115,6 +118,66 @@ pub fn place_address<'a>(place: &Place<'a>, ctx: &mut MethodCompileCtx<'a, '_>) 
         }
         let addr_calc = V1Node::V2(addr_calc);
         address::place_elem_address(head, ty, ctx, place_ty, addr_calc)
+    }
+}
+/// Where a place with no bytes is, when it is behind a pointer or inside a sized owner. The address is compared
+/// with others and walked back from: `Arc::from_raw` finds the counts of an `Arc<()>` a fixed distance before it.
+fn zero_sized_address<'tcx>(
+    place: &Place<'tcx>,
+    ctx: &mut MethodCompileCtx<'tcx, '_>,
+) -> Option<Interned<cilly::v2::CILNode>> {
+    use rustc_middle::mir::PlaceElem;
+    if place.projection.is_empty() {
+        return None;
+    }
+    let tcx = ctx.tcx();
+    let (head, body) = slice_head(place.projection);
+    let owner = Place {
+        local: place.local,
+        projection: tcx.mk_place_elems(body),
+    };
+    let owner_ty = owner.ty(ctx.body(), tcx);
+    match head {
+        PlaceElem::Deref => {
+            let pointer = ctx.monomorphize(owner_ty.ty);
+            if !matches!(pointer.kind(), TyKind::Ref(..) | TyKind::RawPtr(..)) {
+                return None;
+            }
+            let pointer = place_get(&owner, ctx);
+            let pointer = cilly::v2::CILNode::from_v1(&pointer, ctx);
+            Some(ctx.alloc_node(pointer))
+        }
+        PlaceElem::Field(field, _) => {
+            let layout = ctx.layout_of(ctx.monomorphize(owner_ty.ty));
+            if !layout.is_sized() {
+                return None;
+            }
+            let layout = match owner_ty.variant_index {
+                Some(variant) => {
+                    let cx = rustc_middle::ty::layout::LayoutCx::new(
+                        tcx,
+                        rustc_middle::ty::TypingEnv::fully_monomorphized(),
+                    );
+                    layout.for_variant(&cx, variant)
+                }
+                None => layout,
+            };
+            let offset = layout.fields.offset(field.as_usize()).bytes();
+            // A variant is where its enum is.
+            let owner = match body.split_last() {
+                Some((PlaceElem::Downcast(..), rest)) => Place {
+                    local: place.local,
+                    projection: tcx.mk_place_elems(rest),
+                },
+                _ => owner,
+            };
+            let owner = place_address(&owner, ctx);
+            let owner = cilly::v2::CILNode::from_v1(&owner, ctx);
+            let owner = ctx.alloc_node(owner);
+            let first = ctx.cast_ptr(owner, Type::Int(Int::U8));
+            Some(ctx.offset(first, Const::USize(offset), Type::Int(Int::U8)))
+        }
+        _ => None,
     }
 }
 /// Should be only used in certain builit-in features. For unsized types, returns the address of the fat pointer, not the address contained within it.
