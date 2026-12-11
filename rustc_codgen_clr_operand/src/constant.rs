@@ -214,17 +214,18 @@ fn load_scalar_ptr(
                 return ctx.static_addr(stotic);
             }
             if name == "environ" {
+                // The C library's own variable, at its own place: the standard library stores a new environment
+                // there before it runs another program, and a copy would leave the C library with the old one.
+                let place = ctx.nptr(u8_ptr_ptr);
                 let mref = MethodRef::new(
                     *ctx.main_module(),
-                    ctx.alloc_string("get_environ"),
-                    ctx.sig([], u8_ptr_ptr),
+                    ctx.alloc_string("rcl_environ_place"),
+                    ctx.sig([], place),
                     MethodKind::Static,
                     vec![].into(),
                 );
                 let mref = ctx.alloc_methodref(mref);
-                let environ = ctx.alloc_node(cilly::v2::CILNode::call(mref, []));
-                let environ = ctx.annon_const(environ);
-                return ctx.alloc_node(cilly::v2::CILNode::LdStaticFieldAddress(environ));
+                return ctx.alloc_node(cilly::v2::CILNode::call(mref, []));
             }
             let attrs = ctx.tcx().codegen_fn_attrs(def_id);
 

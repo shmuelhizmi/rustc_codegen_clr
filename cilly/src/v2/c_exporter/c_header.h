@@ -1668,6 +1668,12 @@ static inline uint8_t **get_environ()
     extern char **environ;
     return (uint8_t **)environ;
 }
+/* Where the C library keeps the environment: a program that stores there changes what `execvp` and `getenv` see. */
+static inline uint8_t ***rcl_environ_place(void)
+{
+    extern char **environ;
+    return (uint8_t ***)&environ;
+}
 #endif
 union System_MidpointRounding{int32_t inner;};
 #ifndef NO_FLOAT
