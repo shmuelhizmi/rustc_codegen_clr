@@ -48,6 +48,8 @@ pub struct CExporter {
     unit: bool,
     /// Whether the C says which Rust line each statement is of. Only debug information reads it.
     source_lines: bool,
+    /// How many functions were given a section of their own (`own_section`).
+    sections: u32,
 }
 /// The C compiler of this crate, when it is not the one `CC` names.
 static UNOPTIMISED_COMPILER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -117,7 +119,19 @@ impl CExporter {
             curr_fname: Interned::from_index(NonZero::new(1).unwrap()),
             unit: false,
             source_lines: true,
+            sections: 0,
         }
+    }
+    /// What goes before the definition of a function of an assembly compiled on its own, so that it has a section
+    /// to itself and the linker can leave it out of a program that does not use it. An optimising compiler is
+    /// asked for that on its command line; tcc has no such option, and is told function by function.
+    fn own_section(&mut self) -> String {
+        if !(self.unit && Self::is_tcc()) {
+            return String::new();
+        }
+        self.sections += 1;
+        // The C library defines `__attribute__` away for a compiler it does not know; this spelling it leaves.
+        format!("__attribute((section(\".text.r{}\"))) ", self.sections)
     }
     /// How a function of an assembly compiled on its own is seen by the other objects, as the words that go
     /// before its declaration and its definition.
@@ -1180,7 +1194,8 @@ impl CExporter {
             .intersperse(",".into())
             .collect::<String>();
         let storage = self.storage(asm, def);
-        writeln!(method_defs, "{storage}{output} {method_name}({inputs}){{")?;
+        let section = self.own_section();
+        writeln!(method_defs, "{section}{storage}{output} {method_name}({inputs}){{")?;
         // An argument that came by its address is copied to bytes aligned as its type.
         for (idx, (tpe, _)) in stack_inputs.iter().enumerate() {
             if let Some(align) = asm.passed_by_address(*tpe) {
@@ -1753,13 +1768,17 @@ impl CExporter {
         }
         cmd.arg("-Werror=implicit-function-declaration");
         if Self::is_tcc() {
-            cmd.args(["-std=c11", "-pthread"]);
+            // tcc writes its unwind tables as if every function were in one section, and a linker other than
+            // mold refuses them. Nothing reads them: a panic unwinds by the code this backend emits.
+            cmd.args(["-std=c11", "-pthread", "-fno-asynchronous-unwind-tables"]);
             if Self::native_tls() {
                 cmd.arg("-DRCL_NATIVE_TLS");
             }
         } else {
             cmd.args(["-Wno-address-of-packed-member", "-Wno-unused-function"]);
             cmd.args(RUST_RULES);
+            // A section for each function and each datum: a program links only the ones it uses.
+            cmd.args(["-ffunction-sections", "-fdata-sections"]);
             // The first level: the second took half again as long on the crates measured, and their tests ran
             // no faster for it.
             cmd.arg(if *NO_OPT { "-O0" } else { "-O1" });
