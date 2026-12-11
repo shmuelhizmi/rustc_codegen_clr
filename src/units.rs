@@ -33,8 +33,102 @@ use rustc_span::Symbol;
 use crate::assembly;
 
 /// The backend as the compiler's driver sees it.
-#[derive(Clone, Copy)]
-pub(crate) struct Units;
+#[derive(Clone, Default)]
+pub(crate) struct Units {
+    ahead: std::sync::Arc<Ahead>,
+}
+
+/// The units lowered ahead of the driver's asking, when the compiler runs on several threads.
+///
+/// The driver asks for the first few units from that many threads at once and for the rest from one thread, one
+/// after another, so lowering would be done by one thread for most of a crate. Here each thread that asks for
+/// a unit goes on to lower the units nobody has lowered yet, until none is left: the first few threads lower
+/// the whole crate between them, and the driver finds every later unit ready.
+#[derive(Default)]
+struct Ahead {
+    state: std::sync::Mutex<AheadState>,
+    lowered: std::sync::Condvar,
+}
+#[derive(Default)]
+struct AheadState {
+    /// The units to lower that no thread has taken, the largest last. Nothing until the first thread asks.
+    waiting: Option<Vec<Symbol>>,
+    /// The units a thread is lowering.
+    taken: rustc_data_structures::fx::FxHashSet<Symbol>,
+    /// The lowered units the driver has not asked for yet.
+    ready: rustc_data_structures::fx::FxHashMap<Symbol, (ModuleCodegen<Unit>, u64)>,
+}
+
+/// The units of the crate the driver will ask for: every one in a build that keeps nothing from the last, and
+/// in an incremental build the ones whose objects the last build does not have or something changed in.
+fn units_to_lower(tcx: TyCtxt<'_>) -> Vec<Symbol> {
+    let keeps = tcx.dep_graph.is_fully_enabled()
+        && !tcx.sess.opts.unstable_opts.disable_incr_comp_backend_caching;
+    let mut units: Vec<_> = tcx
+        .collect_and_partition_mono_items(())
+        .codegen_units
+        .iter()
+        .filter(|cgu| {
+            !keeps
+                || tcx.dep_graph.previous_work_product(&cgu.work_product_id()).is_none()
+                || tcx.dep_graph.try_mark_green(tcx, &cgu.codegen_dep_node(tcx)).is_none()
+        })
+        .collect();
+    units.sort_by_key(|cgu| cgu.size_estimate());
+    units.iter().map(|cgu| cgu.name()).collect()
+}
+
+/// Lowers the codegen unit `name` as the task an incremental build asks about: a unit whose task reads nothing
+/// that changed is not lowered again, and its object is the last build's. With the unit comes the time it took,
+/// which the driver takes for what the unit will cost to compile.
+fn lower_task(tcx: TyCtxt<'_>, name: Symbol) -> (ModuleCodegen<Unit>, u64) {
+    let start = std::time::Instant::now();
+    let dep_node = tcx.codegen_unit(name).codegen_dep_node(tcx);
+    let (module, _) = tcx.dep_graph.with_task(
+        dep_node,
+        tcx,
+        || ModuleCodegen::new_regular(name.as_str().to_owned(), lower(tcx, name)),
+        Some(rustc_middle::dep_graph::hash_result),
+    );
+    (module, start.elapsed().as_nanos() as u64)
+}
+
+impl Ahead {
+    /// The lowered unit `name`, after this thread has lowered every unit no thread had taken.
+    fn unit(&self, tcx: TyCtxt<'_>, name: Symbol) -> (ModuleCodegen<Unit>, u64) {
+        let mut state = self.state.lock().unwrap();
+        if state.waiting.is_none() {
+            state.waiting = Some(units_to_lower(tcx));
+        }
+        loop {
+            let waiting = state.waiting.as_mut().unwrap();
+            // The unit asked for comes first: the driver waits for it.
+            let next = match waiting.iter().position(|unit| *unit == name) {
+                Some(at) => Some(waiting.remove(at)),
+                None => waiting.pop(),
+            };
+            let Some(next) = next else { break };
+            state.taken.insert(next);
+            drop(state);
+            let lowered = lower_task(tcx, next);
+            state = self.state.lock().unwrap();
+            state.taken.remove(&next);
+            state.ready.insert(next, lowered);
+            self.lowered.notify_all();
+        }
+        loop {
+            if let Some(lowered) = state.ready.remove(&name) {
+                return lowered;
+            }
+            if !state.taken.contains(&name) {
+                // Not a unit this build was found to need: the driver knows better.
+                drop(state);
+                return lower_task(tcx, name);
+            }
+            state = self.lowered.wait(state).unwrap();
+        }
+    }
+}
 
 /// The lowered code of one codegen unit, as a worker thread takes it.
 pub(crate) struct Unit {
@@ -207,18 +301,11 @@ impl ExtraBackendMethods for Units {
         cgu_name: Symbol,
         _bitcode_needed: bool,
     ) -> (ModuleCodegen<Unit>, u64) {
-        let start = std::time::Instant::now();
-        // The task is what an incremental build asks about: a unit whose task reads nothing that changed is
-        // not lowered again, and its object is the last build's.
-        let dep_node = tcx.codegen_unit(cgu_name).codegen_dep_node(tcx);
-        let (module, _) = tcx.dep_graph.with_task(
-            dep_node,
-            tcx,
-            || ModuleCodegen::new_regular(cgu_name.as_str().to_owned(), lower(tcx, cgu_name)),
-            Some(rustc_middle::dep_graph::hash_result),
-        );
-        // The driver takes the time a unit took to lower for what it will cost to compile.
-        (module, start.elapsed().as_nanos() as u64)
+        if rustc_data_structures::sync::is_dyn_thread_safe() {
+            self.ahead.unit(tcx, cgu_name)
+        } else {
+            lower_task(tcx, cgu_name)
+        }
     }
 }
 

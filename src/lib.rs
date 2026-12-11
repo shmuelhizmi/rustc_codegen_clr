@@ -192,7 +192,7 @@ impl CodegenBackend for MyBackend {
     /// driver, one codegen unit at a time (`units`); any other becomes one assembly, held in memory.
     fn codegen_crate<'a>(&self, tcx: TyCtxt<'_>) -> Box<dyn Any> {
         if *config::C_OBJECTS {
-            return Box::new(rustc_codegen_ssa::base::codegen_crate(units::Units, tcx));
+            return Box::new(rustc_codegen_ssa::base::codegen_crate(units::Units::default(), tcx));
         }
         let phase = std::time::Instant::now();
         let cgus = tcx.collect_and_partition_mono_items(());
