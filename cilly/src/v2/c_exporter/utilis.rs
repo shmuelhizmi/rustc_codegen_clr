@@ -2,7 +2,7 @@ use crate::utilis::encode;
 
 use super::super::{asm::MAIN_MODULE, method::LocalDef, Assembly, Float, Int, MethodRef, Type};
 
-use fxhash::{hash64, FxHashSet, FxHasher};
+use fxhash::{hash64, FxHashMap, FxHashSet, FxHasher};
 use std::sync::RwLock;
 
 /// Foreign functions whose declaration a system header of the C header gives and whose prototype from a Rust
@@ -100,28 +100,44 @@ pub(crate) fn is_header_declared(name: &str) -> bool {
     // The header makes its vector functions with macros, one for each element type.
     SYSTEM_DECLARED.contains(&name) || HEADER_DEFINED.contains(name) || name.starts_with("rcl_simd_")
 }
-/// The names of the foreign functions the program declares itself. Their C names carry `EXTERN_PREFIX`, so a
-/// prototype made from a Rust declaration never meets the one a system header gives the same function.
-static DECLARED_EXTERNS: RwLock<Option<FxHashSet<super::super::Interned<super::super::IString>>>> =
-    RwLock::new(None);
+/// The foreign functions the program declares itself, each by its name and type. Their C names carry
+/// `EXTERN_PREFIX`, so a prototype made from a Rust declaration never meets the one a system header gives the
+/// same function. A name the program has more than once (declared with two types, or declared and also defined:
+/// a crate with a `#[global_allocator]` defines `__rust_dealloc` and calls it as `alloc` declares it) stands
+/// for one type alone in C, so each declaration of such a name gets a C name of its own, with a number after it.
+static DECLARED_EXTERNS: RwLock<Option<FxHashMap<ExternKey, Option<u32>>>> = RwLock::new(None);
+type ExternKey = (
+    super::super::Interned<super::super::IString>,
+    super::super::Interned<super::super::FnSig>,
+);
 pub(super) const EXTERN_PREFIX: &str = "rcl_ext_";
 /// Records which foreign functions the exported program declares itself.
 pub(super) fn set_declared_externs(asm: &Assembly) {
-    let names = asm
+    let mut uses: FxHashMap<_, u32> = FxHashMap::default();
+    for def in asm.method_defs().values() {
+        *uses.entry((def.class(), def.name())).or_default() += 1;
+    }
+    let externs = asm
         .method_defs()
         .values()
         .filter(|def| def.resolved_implementation(asm).is_extern())
         .filter(|def| !is_header_declared(&asm[def.name()]))
-        .map(|def| def.name())
+        .map(|def| {
+            let shared = uses[&(def.class(), def.name())] > 1;
+            let number = shared.then(|| def.sig().inner());
+            ((def.name(), def.sig()), number)
+        })
         .collect();
-    *DECLARED_EXTERNS.write().unwrap() = Some(names);
+    *DECLARED_EXTERNS.write().unwrap() = Some(externs);
 }
-fn is_declared_extern(mref: &MethodRef) -> bool {
-    DECLARED_EXTERNS
-        .read()
-        .unwrap()
-        .as_ref()
-        .is_some_and(|names| names.contains(&mref.name()))
+/// The C name of a foreign function the program declares itself, and nothing for any other function.
+fn declared_extern_name(mref: &MethodRef, mname: &str) -> Option<String> {
+    let externs = DECLARED_EXTERNS.read().unwrap();
+    let number = externs.as_ref()?.get(&(mref.name(), mref.sig()))?;
+    Some(match number {
+        Some(number) => format!("{EXTERN_PREFIX}{mname}_{number}"),
+        None => format!("{EXTERN_PREFIX}{mname}"),
+    })
 }
 /// Finds the name of this local
 pub(super) fn local_name(locals: &[LocalDef], asm: &Assembly, loc: u32) -> String {
@@ -267,8 +283,8 @@ pub(super) fn mref_to_name(mref: &MethodRef, asm: &Assembly) -> String {
 
         let stem = class_member_name(&class_name, &mname);
         format!("{stem}{mangled}")
-    } else if class_name == MAIN_MODULE && is_declared_extern(mref) {
-        format!("{EXTERN_PREFIX}{mname}")
+    } else if let Some(name) = declared_extern_name(mref, &mname).filter(|_| class_name == MAIN_MODULE) {
+        name
     } else {
         class_member_name(&class_name, &mname)
     }
