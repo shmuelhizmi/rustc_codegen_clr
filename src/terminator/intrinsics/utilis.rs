@@ -42,64 +42,38 @@ pub fn atomic_add(addr: V1Node, addend: V1Node, tpe: Type, asm: &mut Assembly) -
         _ => todo!(),
     }
 }
-pub fn atomic_or(addr: V1Node, addend: V1Node, tpe: Type, asm: &mut Assembly) -> V1Node {
+/// Calls the builtin that does `op` on a value of any integer width in one atomic step. A pointer is worked on as the
+/// integer of its width.
+fn atomic_bits(op: &str, at: (V1Node, V1Node), tpe: Type, asm: &mut Assembly) -> V1Node {
+    let (addr, operand) = at;
     match tpe {
-        Type::Int(Int::U64 | Int::I64) => {
-            let u64_ref = asm.nref(Type::Int(Int::U64));
-            let mref = MethodRef::new(
-                ClassRef::interlocked(asm),
-                asm.alloc_string("Or"),
-                asm.sig([u64_ref, Type::Int(Int::U64)], Type::Int(Int::U64)),
-                MethodKind::Static,
-                vec![].into(),
-            );
-            call!(asm.alloc_methodref(mref), [addr, addend])
-        }
-        Type::Int(Int::U32 | Int::I32) => {
-            let u32_ref = asm.nref(Type::Int(Int::U32));
-            let mref = MethodRef::new(
-                ClassRef::interlocked(asm),
-                asm.alloc_string("Or"),
-                asm.sig([u32_ref, Type::Int(Int::U32)], Type::Int(Int::U32)),
-                MethodKind::Static,
-                vec![].into(),
-            );
-            call!(asm.alloc_methodref(mref), [addr, addend])
-        }
-        Type::Int(Int::ISize | Int::USize | Int::U8 | Int::I8) | Type::Bool => {
+        Type::Int(int) => {
             let int_ref = asm.nref(tpe);
             let mref = MethodRef::new(
                 *asm.main_module(),
-                asm.alloc_string(format!("atomic_or_{}", tpe.mangle(asm))),
+                asm.alloc_string(format!("atomic_{op}_{int}", int = int.name())),
                 asm.sig([int_ref, tpe], tpe),
                 MethodKind::Static,
                 vec![].into(),
             );
-            let cilnode = call!(asm.alloc_methodref(mref), [addr, addend]);
-            cilnode
+            call!(asm.alloc_methodref(mref), [addr, operand])
         }
-
-        Type::Ptr(inner) => {
-            let int = Int::USize;
-            let int_ref = asm.nref(Type::Int(int));
-            let mref = MethodRef::new(
-                *asm.main_module(),
-                asm.alloc_string(format!("atomic_or_{}", int.name())),
-                asm.sig([int_ref, Type::Int(int)], Type::Int(int)),
-                MethodKind::Static,
-                vec![].into(),
-            );
-            let cilnode = call!(
-                asm.alloc_methodref(mref),
-                [
-                    addr.cast_ptr(asm.nref(Type::Int(Int::USize))),
-                    addend.cast_ptr(Type::Int(Int::USize))
-                ]
-            );
-            cilnode.cast_ptr(Type::Ptr(inner)).cast_ptr(tpe)
+        Type::Ptr(_) => {
+            let word = Type::Int(Int::USize);
+            let word_ref = asm.nref(word);
+            atomic_bits(
+                op,
+                (addr.cast_ptr(word_ref), operand.cast_ptr(word)),
+                word,
+                asm,
+            )
+            .cast_ptr(tpe)
         }
-        _ => todo!("Can't atomic or {tpe:?}"),
+        _ => todo!("Can't atomic {op} {tpe:?}"),
     }
+}
+pub fn atomic_or(addr: V1Node, addend: V1Node, tpe: Type, asm: &mut Assembly) -> V1Node {
+    atomic_bits("or", (addr, addend), tpe, asm)
 }
 pub fn atomic_xor(addr: V1Node, addend: V1Node, tpe: Type, asm: &mut Assembly) -> V1Node {
     match tpe {
@@ -142,93 +116,7 @@ pub fn atomic_xor(addr: V1Node, addend: V1Node, tpe: Type, asm: &mut Assembly) -
     }
 }
 pub fn atomic_and(addr: V1Node, addend: V1Node, tpe: Type, asm: &mut Assembly) -> V1Node {
-    match tpe {
-        Type::Int(Int::U64 | Int::I64) => {
-            let u64_ref = asm.nref(Type::Int(Int::U64));
-            let mref = MethodRef::new(
-                ClassRef::interlocked(asm),
-                asm.alloc_string("And"),
-                asm.sig([u64_ref, Type::Int(Int::U64)], Type::Int(Int::U64)),
-                MethodKind::Static,
-                vec![].into(),
-            );
-            let cilnode = call!(asm.alloc_methodref(mref), [addr, addend]);
-            cilnode
-        }
-        Type::Int(Int::U32 | Int::I32) => {
-            let u32_ref = asm.nref(Type::Int(Int::U32));
-            let mref = MethodRef::new(
-                ClassRef::interlocked(asm),
-                asm.alloc_string("And"),
-                asm.sig([u32_ref, Type::Int(Int::U32)], Type::Int(Int::U32)),
-                MethodKind::Static,
-                vec![].into(),
-            );
-            let cilnode = call!(asm.alloc_methodref(mref), [addr, addend]);
-            cilnode
-        }
-        Type::Int(Int::USize) => {
-            let usize_ref = asm.nref(Type::Int(Int::USize));
-            let mref = MethodRef::new(
-                *asm.main_module(),
-                asm.alloc_string("atomic_and_usize"),
-                asm.sig([usize_ref, Type::Int(Int::USize)], Type::Int(Int::USize)),
-                MethodKind::Static,
-                vec![].into(),
-            );
-            let cilnode = call!(asm.alloc_methodref(mref), [addr, addend]);
-            cilnode
-        }
-        Type::Int(Int::ISize) => {
-            let usize_ref = asm.nref(Type::Int(Int::USize));
-            let mref = MethodRef::new(
-                *asm.main_module(),
-                asm.alloc_string("atomic_and_usize"),
-                asm.sig([usize_ref, Type::Int(Int::USize)], Type::Int(Int::USize)),
-                MethodKind::Static,
-                vec![].into(),
-            );
-            let cilnode = call!(
-                asm.alloc_methodref(mref),
-                [
-                    addr.cast_ptr(asm.nref(Type::Int(Int::USize))),
-                    addend.cast_ptr(Type::Int(Int::USize))
-                ]
-            );
-            cilnode.cast_ptr(Type::Int(Int::ISize))
-        }
-        Type::Ptr(inner) => {
-            let usize_ref = asm.nref(Type::Int(Int::USize));
-            let mref = MethodRef::new(
-                *asm.main_module(),
-                asm.alloc_string("atomic_and_usize"),
-                asm.sig([usize_ref, Type::Int(Int::USize)], Type::Int(Int::USize)),
-                MethodKind::Static,
-                vec![].into(),
-            );
-            let cilnode = call!(
-                asm.alloc_methodref(mref),
-                [
-                    addr.cast_ptr(asm.nref(Type::Int(Int::USize))),
-                    addend.cast_ptr(Type::Int(Int::USize))
-                ]
-            );
-            cilnode.cast_ptr(Type::Ptr(inner))
-        }
-        Type::Bool | Type::Int(Int::U8 | Int::I8) => {
-            let iref = asm.nref(tpe);
-            let mref = MethodRef::new(
-                *asm.main_module(),
-                asm.alloc_string(format!("atomic_and_{}", tpe.mangle(asm))),
-                asm.sig([iref, tpe], tpe),
-                MethodKind::Static,
-                vec![].into(),
-            );
-            let cilnode = call!(asm.alloc_methodref(mref), [addr, addend]);
-            cilnode
-        }
-        _ => todo!("Can't atomic and {tpe:?}"),
-    }
+    atomic_bits("and", (addr, addend), tpe, asm)
 }
 pub fn compare_bytes(a: V1Node, b: V1Node, len: V1Node, asm: &mut Assembly) -> V1Node {
     let u8_ref = asm.nptr(Type::Int(Int::U8));
