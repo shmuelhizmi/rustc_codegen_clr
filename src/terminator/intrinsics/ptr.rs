@@ -57,10 +57,13 @@ pub fn ptr_offset_from_unsigned<'tcx>(
     }
     place_set(
         destination,
+        // The two addresses are subtracted as numbers. As pointer arithmetic the result would be a pointer
+        // that holds the distance, far outside the object: a C compiler may take such a pointer to be valid,
+        // so never null, and conclude that the distance is never zero.
         V1Node::DivUn(
-            (handle_operand(&args[0].node, ctx) - handle_operand(&args[1].node, ctx))
-                .cast_ptr(Type::Int(Int::USize))
-                .into(),
+            (conv_usize!(handle_operand(&args[0].node, ctx))
+                - conv_usize!(handle_operand(&args[1].node, ctx)))
+            .into(),
             conv_usize!(V1Node::V2(ctx.size_of(tpe).into_idx(ctx))).into(),
         ),
         ctx,
@@ -90,10 +93,11 @@ pub fn ptr_offset_from<'tcx>(
 
     place_set(
         destination,
+        // As numbers, for the reason `ptr_offset_from_unsigned` gives.
         V1Node::Div(
-            (handle_operand(&args[0].node, ctx) - handle_operand(&args[1].node, ctx))
-                .cast_ptr(Type::Int(Int::ISize))
-                .into(),
+            (conv_isize!(handle_operand(&args[0].node, ctx))
+                - conv_isize!(handle_operand(&args[1].node, ctx)))
+            .into(),
             conv_isize!(V1Node::V2(ctx.size_of(tpe).into_idx(ctx))).into(),
         ),
         ctx,

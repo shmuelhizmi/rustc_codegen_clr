@@ -1922,9 +1922,15 @@ impl CExporter {
 }
 
 /// What an optimising C compiler has to be told, because C leaves it undefined and Rust defines it: memory is
-/// read through a pointer of any type, and integers wrap. (`-Ofast` would add what Rust forbids: floats that are
-/// assumed never to be NaN or infinite.)
-const RUST_RULES: [&str; 2] = ["-fno-strict-aliasing", "-fwrapv"];
+/// read through a pointer of any type, integers wrap, and so do pointers (`wrapping_add` may leave its object,
+/// pass zero and come back), so that a pointer made by arithmetic is not known to be one that is never null.
+/// (`-Ofast` would add what Rust forbids: floats that are assumed never to be NaN or infinite.)
+const RUST_RULES: [&str; 4] = [
+    "-fno-strict-aliasing",
+    "-fwrapv",
+    "-fwrapv-pointer",
+    "-fno-delete-null-pointer-checks",
+];
 fn env_c_args() -> Vec<String> {
     let Ok(var) = std::env::var("CFLAGS") else {
         return vec![];
