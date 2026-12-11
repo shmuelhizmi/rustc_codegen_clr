@@ -1250,7 +1250,7 @@ impl CExporter {
             }
             while let Some(root_idx) = root_iter.next() {
                 if let Err(err) = asm[*root_idx].clone().typecheck(sig, &locals, asm) {
-                    eprintln!("Typecheck error in {method_name}:{err:?}");
+                    eprintln!("Typecheck error in {method_name}:{}", err.describe(asm));
                     writeln!(method_defs, "fprintf(stderr,\"Attempted to execute a statement which failed to compile.\" {err:?}); abort();",err = format!("{err:?}"))?;
                     continue;
                 }
@@ -1278,7 +1278,7 @@ impl CExporter {
                         writeln!(method_defs, "{root}")?
                     }
                     Err(err) => {
-                        eprintln!("Typecheck error in {method_name}:{err:?}");
+                        eprintln!("Typecheck error in {method_name}:{}", err.describe(asm));
                         writeln!(method_defs, "fprintf(stderr,\"Attempted to execute a statement which failed to compile.\" {err:?}); abort();",err = format!("{err:?}"))?
                     }
                 }
@@ -1290,7 +1290,7 @@ impl CExporter {
                     writeln!(method_defs, "h{owner_id}_{}:", block.block_id())?;
                     for root in block.roots() {
                         if let Err(err) = asm[*root].clone().typecheck(sig, &locals, asm) {
-                            eprintln!("Typecheck error in {method_name}:{err:?}");
+                            eprintln!("Typecheck error in {method_name}:{}", err.describe(asm));
                             writeln!(method_defs, "fprintf(stderr,\"Attempted to execute a statement which failed to compile.\" {err:?}); abort();",err = format!("{err:?}"))?;
                             continue;
                         }
@@ -1318,7 +1318,7 @@ impl CExporter {
                                 writeln!(method_defs, "{root}")?
                             }
                             Err(err) => {
-                                eprintln!("Typecheck error in {method_name}:{err:?}");
+                                eprintln!("Typecheck error in {method_name}:{}", err.describe(asm));
                                 writeln!(method_defs, "fprintf(stderr,\"Attempted to execute a statement which failed to compile.\" {err:?}); abort();",err = format!("{err:?}"))?
                             }
                         }

@@ -202,6 +202,31 @@ pub enum TypeCheckError {
         dst: String,
     },
 }
+impl TypeCheckError {
+    /// The error with the names of the class, field and type it is about, where it holds interned ones.
+    #[must_use]
+    pub fn describe(&self, asm: &Assembly) -> String {
+        match self {
+            Self::FieldNotPresent { tpe, name, owner } => format!(
+                "FieldNotPresent: class {owner:?} has no field {name:?} of type {tpe}",
+                owner = &asm[asm[*owner].name()],
+                name = &asm[*name],
+                tpe = tpe.mangle(asm),
+            ),
+            Self::FieldOwnerMismatch {
+                owner,
+                expected_owner,
+                field,
+            } => format!(
+                "FieldOwnerMismatch: field {name:?} of class {expected:?} read through a pointer to {owner:?}",
+                name = &asm[field.name()],
+                expected = &asm[asm[*expected_owner].name()],
+                owner = &asm[asm[*owner].name()],
+            ),
+            other => format!("{other:?}"),
+        }
+    }
+}
 /// Converts a typecheck error to a graph representing the issue with the typecheck process.
 pub fn typecheck_err_to_string(
     root_idx: super::Interned<CILRoot>,
