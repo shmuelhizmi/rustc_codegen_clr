@@ -280,23 +280,19 @@ fn load_scalar_ptr(
     }
     //panic!("alloc_id:{alloc_id:?}")
 }
-/// Returns a pointer to an immutable buffer, representing a given allocation.
+/// The address of an allocation. An allocation has one address, whoever asks for it and however it is reached
+/// (named by a constant, or pointed to from a static's bytes): `add_allocation` says where it lies.
 fn alloc_ptr<'tcx>(
     alloc_id: AllocId,
-    const_alloc: &rustc_middle::mir::interpret::ConstAllocation,
+    _const_alloc: &rustc_middle::mir::interpret::ConstAllocation,
     ctx: &mut MethodCompileCtx<'tcx, '_>,
     tpe: Interned<Type>,
 ) -> Interned<CILNode> {
-    let (ptr, align) = alloc_ptr_unaligned(alloc_id, const_alloc, ctx, tpe);
-    // If aligement is small enough to be *guaranteed*, and no pointers are present.
-    if align.is_some_and(|align| align <= ctx.const_align()) {
-        add_allocation(alloc_id.0.into(), ctx, tpe)
-    } else {
-        ptr
-    }
+    add_allocation(alloc_id.0.into(), ctx, tpe)
 }
-/// Returns a pointer to an immutable buffer, representing a given allocation. Pointer may be underaligned, aligement of `u64::MAX` signals that the pointer
-/// will be sufficently aligned for `const_alloc`.
+/// The bytes of a constant, for a read of its value: a buffer shared by every constant of the same bytes, so its
+/// address names no one allocation. The alignment, when there is one, is what the buffer is short of `const_alloc`'s:
+/// the value is then read unaligned.
 fn alloc_ptr_unaligned<'tcx>(
     alloc_id: AllocId,
     const_alloc: &rustc_middle::mir::interpret::ConstAllocation,

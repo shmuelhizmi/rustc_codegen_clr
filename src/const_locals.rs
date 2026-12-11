@@ -3,8 +3,9 @@
 //! `TABLE[i]`, with `const TABLE: [u32; 2048]`, is in MIR a local that is given the whole constant and then
 //! indexed. Written out as C, that copies the table to the stack on every pass of the loop around it: no C
 //! compiler sees through a copy of that size, as LLVM does. So a local that is stored to once, with a
-//! constant whose bytes hold no pointer, and is otherwise only read (copied, moved, borrowed shared, indexed) is
-//! not stored at all: every read of it, and every address taken of it, is of the constant's own bytes.
+//! constant whose bytes hold no pointer, and is otherwise only read (copied, moved, indexed) is not stored at
+//! all: every read of it is of the constant's own bytes. A local the program borrows keeps its place: its address
+//! is its own, and no other local's.
 use cilly::{
     v2::{BasicBlock, CILNode, CILRoot, MethodDef},
     Assembly, Const, Interned,
@@ -15,19 +16,17 @@ use rustc_middle::mir::{
 };
 
 /// How each local of a body is used: the number of stores to the whole of it, and whether it is changed in any
-/// other way or has an address taken that something could write through.
+/// other way or has its address taken.
 struct Uses {
     stores: Vec<u32>,
     changed: Vec<bool>,
 }
 impl<'tcx> Visitor<'tcx> for Uses {
     fn visit_local(&mut self, local: Local, context: PlaceContext, _: Location) {
-        use NonMutatingUseContext::{Copy, FakeBorrow, Inspect, Move, PlaceMention, Projection, SharedBorrow};
+        use NonMutatingUseContext::{Copy, Inspect, Move, PlaceMention, Projection};
         match context {
             PlaceContext::NonUse(_)
-            | PlaceContext::NonMutatingUse(
-                Copy | FakeBorrow | Inspect | Move | PlaceMention | Projection | SharedBorrow,
-            ) => {}
+            | PlaceContext::NonMutatingUse(Copy | Inspect | Move | PlaceMention | Projection) => {}
             PlaceContext::MutatingUse(MutatingUseContext::Store) => self.stores[local.as_usize()] += 1,
             _ => self.changed[local.as_usize()] = true,
         }

@@ -248,7 +248,9 @@ fn allocation_place(alloc_id: u64, ctx: &mut MethodCompileCtx<'_, '_>) -> Place 
     if const_allocation.len() == 0 {
         return Place::Dangling(align);
     }
-    if const_allocation.provenance().ptrs().is_empty() && align <= 1 {
+    // Bytes nothing writes are shared by every allocation that holds the same ones; one that can be written (an
+    // atomic or a cell a static points to) is a static of its own.
+    if const_allocation.provenance().ptrs().is_empty() && align <= 1 && const_allocation.mutability.is_not() {
         return Place::Bytes(ctx.alloc_const_data(bytes));
     }
     // Alloc ids are not unique across crates, and two codegen units of a crate each have their own copy of an
