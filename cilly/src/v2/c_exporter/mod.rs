@@ -41,6 +41,8 @@ pub struct CExporter {
     dirs: Vec<String>,
     metadata: Vec<u8>,
     curr_fname: Interned<IString>,
+    /// Whether the assembly is one crate compiled on its own: an object file of a program, not the program.
+    unit: bool,
 }
 impl CExporter {
     pub fn c_compiler() -> String {
@@ -98,6 +100,32 @@ impl CExporter {
             dirs,
             metadata: vec![],
             curr_fname: Interned::from_index(NonZero::new(1).unwrap()),
+            unit: false,
+        }
+    }
+    /// How a function of an assembly compiled on its own is seen by the other objects, as the words that go
+    /// before its declaration and its definition.
+    fn storage(&self, asm: &Assembly, def: &MethodDef) -> &'static str {
+        if !self.unit {
+            return "";
+        }
+        let own = [
+            super::asm::CCTOR,
+            super::asm::TCCTOR,
+            super::asm::USER_INIT,
+            super::asm::ENTRYPOINT,
+        ];
+        // Only a function of the crate itself has a name another object can know.
+        if *def.access() == crate::Access::Private
+            || &asm[asm[def.class()].name()] != super::asm::MAIN_MODULE
+            || asm.is_internal(def.name())
+            || own.contains(&&asm[def.name()])
+        {
+            "static "
+        } else if asm.is_weak(def.name()) {
+            "__attribute((weak)) "
+        } else {
+            ""
         }
     }
     fn export_method_decl(
@@ -1178,7 +1206,8 @@ impl CExporter {
             })
             .intersperse(",".into())
             .collect::<String>();
-        writeln!(method_defs, "{output} {method_name}({inputs}){{")?;
+        let storage = self.storage(asm, def);
+        writeln!(method_defs, "{storage}{output} {method_name}({inputs}){{")?;
         let locals: Vec<_> = def.iter_locals(asm).copied().collect();
         for (idx, (lname, local_type)) in locals.iter().enumerate() {
             // If the name of this local is found multiple times, use the L form.
@@ -1410,7 +1439,17 @@ impl CExporter {
             let fname = escape_nonfn_name(&asm[*sfname]);
             let field_tpe = nonvoid_c_type(*sfield_tpe, asm);
             let fname = class_member_name(&class_name, &fname);
-            let extrn = if extrn { "extern" } else { "" };
+            // In an assembly compiled on its own, a static is another object's, this crate's for all to name,
+            // or this object's alone.
+            let extrn = if !self.unit {
+                if extrn { "extern" } else { "" }
+            } else if asm.is_foreign_static(*sfname) {
+                "extern"
+            } else if asm.is_exported_static(*sfname) {
+                ""
+            } else {
+                "static"
+            };
             if let Some(default) = default_value {
                 assert!(!*is_thread_local);
 
@@ -1454,6 +1493,7 @@ impl CExporter {
             let is_extern = def.resolved_implementation(asm).is_extern();
             self.export_method_def(asm, &def, method_defs, method_decls)?;
             if !is_extern {
+                write!(method_decls, "{}", self.storage(asm, &def))?;
                 Self::export_method_decl(asm, mref, method_decls)?;
             }
         }
@@ -1494,7 +1534,8 @@ impl CExporter {
             };
             let encoded = encode(idx.inner() as u64);
 
-            writeln!(type_defs, "uint8_t c_{encoded}[] = {{{data}}};")?;
+            let storage = if self.unit { "static " } else { "" };
+            writeln!(type_defs, "{storage}uint8_t c_{encoded}[] = {{{data}}};")?;
         }
         // Ensure RustVoid present
         let rust_void = asm.rust_void();
@@ -1526,7 +1567,7 @@ impl CExporter {
             delayed_defs_copy.clear();
         }
         let mut header: String = include_str!("c_header.h").into();
-        if !asm.has_tcctor() {
+        if !asm.has_tcctor() && !self.unit {
             header = header.replace("void _tcctor();", "");
             header = header.replace("_tcctor();", "");
         }
@@ -1539,7 +1580,42 @@ impl CExporter {
         out.write_all(&method_decls)?;
         out.write_all(b"\n/*END OF METHODECLS*/\n")?;
         out.write_all(&method_defs)?;
-        if !lib {
+        if self.unit {
+            // What this object has to run before the program does: `main` runs it for every object.
+            let run = |present: bool, name: &str| if present { escape_ident(name) } else { "0".into() };
+            writeln!(
+                out,
+                "static rcl_unit rcl_this_unit = {{{statics}, {thread}, {init}, 0}};\n__attribute((constructor)) static void rcl_register_this_unit(void) {{ rcl_register(&rcl_this_unit); }}",
+                statics = run(asm.has_cctor(), super::asm::CCTOR),
+                thread = run(asm.has_tcctor(), super::asm::TCCTOR),
+                init = run(asm.has_user_init(), super::asm::USER_INIT),
+            )?;
+            for (index, forwarder) in asm.forwarders().iter().enumerate() {
+                let words = |named: bool| {
+                    (0..forwarder.words)
+                        .map(|word| if named { format!("uintptr_t a{word}") } else { format!("a{word}") })
+                        .intersperse(",".into())
+                        .collect::<String>()
+                };
+                let (params, args) = (words(true), words(false));
+                let params = if params.is_empty() { "void" } else { &params };
+                let output = if forwarder.returns { "uintptr_t" } else { "void" };
+                let symbol = &forwarder.symbol;
+                writeln!(out, "{output} rcl_forward_{index}({params}) __asm__(\"{symbol}\");")?;
+                let body = match &forwarder.target {
+                    Some(target) => {
+                        writeln!(out, "{output} rcl_forwarded_{index}({params}) __asm__(\"{target}\");")?;
+                        let ret = if forwarder.returns { "return " } else { "" };
+                        format!("{ret}rcl_forwarded_{index}({args});")
+                    }
+                    None => String::new(),
+                };
+                writeln!(out, "{output} rcl_forward_{index}({params}) {{ {body} }}")?;
+            }
+            if !lib {
+                writeln!(out, "int main(int argc_input, char **argv_input) {{ argc = argc_input; argv = argv_input; rcl_start(); entrypoint(); return 0; }}")?;
+            }
+        } else if !lib {
             call_entry(out, &asm)?;
         }
         Ok(())
@@ -1662,6 +1738,54 @@ fn call_entry(out: &mut impl Write, asm: &Assembly) -> Result<(), std::io::Error
     Ok(())
 }
 impl CExporter {
+    /// Exports `asm`, one crate compiled on its own, to the C file `c_path` and compiles that to `object`.
+    /// The object of a program's own crate holds `main` and the part of the runtime a program has once.
+    pub fn export_unit(
+        asm: &Assembly,
+        c_path: &Path,
+        object: &Path,
+        debug: bool,
+    ) -> std::io::Result<()> {
+        let is_main = asm.has_entrypoint();
+        let mut exporter = Self::new(!is_main, vec![], vec![]);
+        exporter.unit = true;
+        let phase = std::time::Instant::now();
+        let mut c_out = std::io::BufWriter::new(std::fs::File::create(c_path)?);
+        exporter.export_to_write(asm, &mut c_out, !is_main, false)?;
+        c_out.flush()?;
+        drop(c_out);
+        crate::utilis::record_timing("write_c", phase);
+        let phase = std::time::Instant::now();
+        let mut cmd = std::process::Command::new(Self::c_compiler());
+        cmd.arg("-DRCL_UNIT");
+        if is_main {
+            cmd.arg("-DMAIN_FILE");
+        }
+        cmd.args(env_c_args());
+        cmd.args(["-fPIC", "-c"]).arg(c_path).arg("-o").arg(object);
+        if debug {
+            cmd.arg("-g");
+        }
+        cmd.arg("-Werror=implicit-function-declaration");
+        if Self::is_tcc() {
+            cmd.args(["-std=c11", "-pthread"]);
+            if Self::native_tls() {
+                cmd.arg("-DRCL_NATIVE_TLS");
+            }
+        } else {
+            cmd.args(["-Wno-address-of-packed-member", "-Wno-unused-function"]);
+            cmd.arg(if *NO_OPT { "-O0" } else { "-O2" });
+        }
+        let out = cmd.output()?;
+        crate::utilis::record_timing("compile_c", phase);
+        if out.status.success() {
+            return Ok(());
+        }
+        Err(std::io::Error::other(format!(
+            "the C compiler failed: {cmd:?}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        )))
+    }
     /// tcc's runtime library, from the directory tcc says it is installed in.
     fn tcc_runtime() -> Option<std::path::PathBuf> {
         let dirs = std::process::Command::new(Self::c_compiler())

@@ -78,6 +78,7 @@ config_flag! {TEST_WITH_MONO,false,"Tells the codegen to use the mono runtime fo
 config_flag! {JS_MODE,false,"Tells the codegen to emmit JS source files."}
 
 config_flag! {C_MODE,false,"Tells the codegen to emmit C source files."}
+config_flag! {C_OBJECTS,false,"In C mode, compiles each crate to an object file of its own, which the native linker links."}
 config_flag! {C_SANITIZE,false,"Tells the codegen sanitize C."}
 
 config_flag! {RANDOMIZE_LAYOUT,false,"Tells the codegen to randomize TEST type layout."}

@@ -14,9 +14,8 @@ use cilly::{
 };
 mod load;
 mod native_passtrough;
-mod patch;
 use fxhash::FxHashMap;
-use patch::call_alias;
+use cilly::builtins::alias::call_alias;
 use std::{
     env,
     io::Write,

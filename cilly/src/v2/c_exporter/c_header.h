@@ -27,6 +27,11 @@
 #endif
 /* The layout of a type whose alignment is known: no padding but its own, aligned to `align`. glibc defines
    `__attribute__` away for compilers it does not know, so the other spelling is used. */
+/* tcc has no 16-bit float. Its values are held in a 16-bit integer, which keeps the layout of what holds them;
+   arithmetic on them is not supported there. */
+#ifdef __TINYC__
+#define _Float16 uint16_t
+#endif
 #if defined(__GNUC__) || defined(__clang__) || defined(__TINYC__)
 #define RCL_PACKED __attribute((packed))
 #define RCL_LAYOUT(align) __attribute((packed, aligned(align)))
@@ -41,22 +46,22 @@ void * _aligned_malloc(
     size_t size,
     size_t alignment
 );
-inline void* _mm_malloc(size_t size, size_t align){
+static inline void* _mm_malloc(size_t size, size_t align){
     return _aligned_malloc(align,size);
 }
-inline void _mm_free (void *p){
+static inline void _mm_free (void *p){
     _aligned_free(p);
 }
 #else
-inline void* _mm_malloc(size_t size, size_t align){
+static inline void* _mm_malloc(size_t size, size_t align){
     return aligned_alloc(align,size);
 }
-inline void _mm_free (void *p){
+static inline void _mm_free (void *p){
     free(p);
 }
 #endif
 #if (defined(__TINYC__) || defined(__SDCC) || defined(__LCC__))
-inline uint16_t __builtin_bswap16(uint16_t val){
+static inline uint16_t __builtin_bswap16(uint16_t val){
     uint16_t res;
     uint8_t* ptr = (uint8_t*)&val;
     uint8_t* rptr = (uint8_t*)&res;
@@ -64,7 +69,7 @@ inline uint16_t __builtin_bswap16(uint16_t val){
     rptr[1] = ptr[0];
     return res;
 }
-inline uint32_t __builtin_bswap32(uint32_t val){
+static inline uint32_t __builtin_bswap32(uint32_t val){
     uint32_t res;
     uint8_t* ptr = (uint8_t*)&val;
     uint8_t* rptr = (uint8_t*)&res;
@@ -74,7 +79,7 @@ inline uint32_t __builtin_bswap32(uint32_t val){
     rptr[3] = ptr[0];
     return res;
 }
-inline uint64_t __builtin_bswap64(uint64_t val){
+static inline uint64_t __builtin_bswap64(uint64_t val){
     uint64_t res;
     uint8_t* ptr = (uint8_t*)&val;
     uint8_t* rptr = (uint8_t*)&res;
@@ -151,6 +156,8 @@ static inline void* System_Runtime_InteropServices_NativeMemory_AlignedAllocusiz
     return aligned_alloc(align, size);
 }
 #define System_Runtime_InteropServices_NativeMemory_AlignedFreepvv free
+/* The LLVM intrinsics the standard library calls by name. */
+static inline void rcl_llvm_x86_sse2_pause(void) { __asm__ volatile("pause"); }
 /* Resizes an allocation of the Rust allocator. Every allocation comes from the C allocator, so one whose alignment
    the C allocator gives anyway is resized by it; a stricter one moves, keeping the bytes both sizes have. */
 static inline void *rcl_realloc(void *ptr, size_t old_size, size_t align, size_t new_size)
@@ -326,6 +333,8 @@ static inline rcl_u128 System_UInt128_TrailingZeroCountu128u128(rcl_u128 val) {
 }
 static inline int32_t System_Numerics_BitOperations_LeadingZeroCountu64i32(uint64_t val) { if (val == 0) return 64; return __builtin_clzl(val); }
 static inline int32_t System_Numerics_BitOperations_LeadingZeroCountusizei32(uintptr_t val) { if (val == 0) return sizeof(uintptr_t) * 8; return __builtin_clzl((uint64_t)val); }
+#define System_Numerics_BitOperations_LeadingZeroCountisizei32(val) System_Numerics_BitOperations_LeadingZeroCountusizei32((uintptr_t)(val))
+#define System_Numerics_BitOperations_LeadingZeroCounti64i32(val) System_Numerics_BitOperations_LeadingZeroCountu64i32((uint64_t)(val))
 #endif
 
 #define System_Numerics_BitOperations_PopCountusizei32(val) __builtin_popcountll((uint64_t)val)
@@ -498,10 +507,55 @@ typedef struct TSWData
     void *start_routine;
     void *arg;
 } TSWData;
+#ifdef RCL_UNIT
+/* One object of a program whose crates are each compiled on their own. What an object has to run before the
+   program does (the initialisers of its statics, of its thread-locals, and its own start-up functions) it
+   registers when it is loaded; `main` runs all of it, and every new thread runs the thread-local part. */
+typedef struct rcl_unit
+{
+    void (*statics)(void);
+    void (*thread)(void);
+    void (*init)(void);
+    struct rcl_unit *next;
+} rcl_unit;
+#ifdef MAIN_FILE
+rcl_unit *rcl_units;
+void rcl_register(rcl_unit *unit)
+{
+    unit->next = rcl_units;
+    rcl_units = unit;
+}
+void rcl_thread_start(void)
+{
+    for (rcl_unit *unit = rcl_units; unit; unit = unit->next)
+        if (unit->thread)
+            unit->thread();
+}
+static void rcl_start(void)
+{
+    for (rcl_unit *unit = rcl_units; unit; unit = unit->next)
+        if (unit->statics)
+            unit->statics();
+    rcl_thread_start();
+    for (rcl_unit *unit = rcl_units; unit; unit = unit->next)
+        if (unit->init)
+            unit->init();
+}
+#else
+void rcl_register(rcl_unit *unit);
+void rcl_thread_start(void);
+#endif
+static inline void rcl_thread_init(void) { rcl_thread_start(); }
+#else
 void _tcctor();
-static inline void *thread_start_wrapper(TSWData *data)
+static inline void rcl_thread_init(void)
 {
     _tcctor();
+}
+#endif
+static inline void *thread_start_wrapper(TSWData *data)
+{
+    rcl_thread_init();
     void *(*start_routine)(void *) = (void *)data->start_routine;
     void *arg = data->arg;
     free(data);
@@ -709,6 +763,7 @@ static inline rcl_u128 System_UInt128_LeadingZeroCountu128u128(rcl_u128 val) {
         return RCL_U128_FROM_U64(System_Numerics_BitOperations_LeadingZeroCountu64i32(RCL_128_HI64(val)));
     }
 }
+#define System_Int128_LeadingZeroCounti128i128(val) RCL_128_AS_I(System_UInt128_LeadingZeroCountu128u128(RCL_128_AS_U(val)))
 #endif
 static inline uint32_t System_Math_Minu32u32u32(uint32_t lhs, uint32_t rhs)
 {
@@ -867,7 +922,11 @@ _Thread_local jmp_buf unwind_stack_top;
 #define RUST_CATCH if(!setjump(fn_jump_buff)) {unwind_stack_top = fn_jump_buff;
 #define RUST_RETHROW if (fn_jump_buff == unwind_stack_top) abort(); longjump(fn_jump_buff);
 #else
+#if defined(RCL_UNIT) && !defined(MAIN_FILE)
+extern union System_Exception global_uwnind_exception;
+#else
 union System_Exception global_uwnind_exception;
+#endif
 #define RUST_THROW(arg) arg; abort();
 #define RUST_CATCH if(true){
 #define RUST_RETHROW abort();

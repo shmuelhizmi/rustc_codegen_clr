@@ -80,6 +80,7 @@
 
 // References to internal rustc crates.
 extern crate rustc_abi;
+extern crate rustc_ast;
 
 extern crate rustc_codegen_ssa;
 extern crate rustc_const_eval;
@@ -183,10 +184,20 @@ impl CodegenBackend for MyBackend {
         asm.set_crate_salt(tcx.stable_crate_id(rustc_span::def_id::LOCAL_CRATE).as_u64());
         let _ = cilly::utilis::get_environ(&mut asm);
 
+        if *config::C_OBJECTS {
+            asm.set_unit();
+        }
+        // An item every codegen unit has its own copy of is compiled once.
+        let mut added = rustc_data_structures::fx::FxHashSet::default();
         for cgu in cgus.codegen_units {
-            //println!("codegen {} has {} items.", cgu.name(), cgu.items().len());
-            for (item, _data) in cgu.items() {
+            for (item, data) in cgu.items() {
+                if !added.insert(*item) {
+                    continue;
+                }
                 assembly::add_item(&mut asm, *item, tcx).expect("Could not add function");
+                if asm.is_unit() {
+                    assembly::set_linkage(&mut asm, *item, data.linkage, tcx);
+                }
             }
         }
 
@@ -200,7 +211,9 @@ impl CodegenBackend for MyBackend {
             let start = tcx
                 .lang_items()
                 .start_fn()
-                .filter(|start| *config::C_MODE && has_backend_code(tcx, start.krate));
+                .filter(|start| {
+                    *config::C_OBJECTS || (*config::C_MODE && has_backend_code(tcx, start.krate))
+                });
             if let Some(start) = start {
                 // A C program starts as a native one does: `lang_start`, instantiated for what `main` returns,
                 // sets the runtime up, runs `main` and turns its result into the exit code. A standard library
@@ -222,6 +235,9 @@ impl CodegenBackend for MyBackend {
             } else {
                 cilly::entrypoint::wrapper(main_ref, &mut asm);
             }
+        }
+        if asm.is_unit() {
+            add_allocator_shim(&mut asm, tcx);
         }
         Box::new(asm)
     }
@@ -257,7 +273,7 @@ impl CodegenBackend for MyBackend {
     fn join_codegen(
         &self,
         ongoing_codegen: Box<dyn Any>,
-        _sess: &Session,
+        sess: &Session,
         _incr_comp_session: Option<&IncrCompSession>,
         outputs: &OutputFilenames,
         _crate_info: &CrateInfo,
@@ -277,15 +293,33 @@ impl CodegenBackend for MyBackend {
             let mut v2 = cilly::Assembly::from_v1(&asm);
             v2.opt(&mut v2.fuel_from_env());
             v2.typecheck();
-            asm_out
-                .write_all(
-                    &postcard::to_stdvec(&v2).expect("Could not serialize the tmp assembly file!"),
+            let object = if v2.is_unit() {
+                // The crate becomes an object file here, and the native linker links the program.
+                drop(asm_out);
+                let object = outputs.temp_path_for_cgu(OutputType::Object, asm_name);
+                cilly::builtins::unit::finish(&mut v2);
+                let debug = sess.opts.debuginfo != rustc_session::config::DebugInfo::None;
+                cilly::c_exporter::CExporter::export_unit(
+                    &v2,
+                    &object.with_extension("c"),
+                    &object,
+                    debug,
                 )
-                .expect("Could not save the tmp assembly file!");
+                .unwrap_or_else(|err| sess.dcx().fatal(format!("{err}")));
+                object
+            } else {
+                asm_out
+                    .write_all(
+                        &postcard::to_stdvec(&v2)
+                            .expect("Could not serialize the tmp assembly file!"),
+                    )
+                    .expect("Could not save the tmp assembly file!");
+                serialized_asm_path
+            };
             let modules = vec![CompiledModule {
                 name: asm_name.into(),
                 kind: ModuleKind::Regular,
-                object: Some(serialized_asm_path),
+                object: Some(object),
                 global_asm_object: None,
                 bytecode: None,
                 dwarf_object: None,
@@ -298,7 +332,7 @@ impl CodegenBackend for MyBackend {
             };
             (compiled_modules, WorkProductMap::default())
         }))
-        .expect("Could not join_codegen")
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     }
     /// Collects all the files emmited by the codegen for a specific crate, and turns them into a .rlib file containg the serialized assembly IR and metadata.
     fn link(
@@ -402,4 +436,39 @@ fn has_backend_code(tcx: TyCtxt<'_>, krate: rustc_span::def_id::CrateNum) -> boo
         }
     }
     false
+}
+
+/// The allocator shim of a program whose crates are each compiled on their own: the functions the standard
+/// library allocates through, handed on to the default allocator, in the object of the crate rustc asks it of.
+fn add_allocator_shim(asm: &mut Assembly, tcx: TyCtxt<'_>) {
+    use rustc_ast::expand::allocator::{
+        default_fn_name, global_fn_name, AllocatorTy, NO_ALLOC_SHIM_IS_UNSTABLE,
+    };
+    use rustc_symbol_mangling::mangle_internal_symbol;
+    let Some(kind) = rustc_codegen_ssa::base::allocator_kind_for_codegen(tcx) else {
+        return;
+    };
+    for method in rustc_codegen_ssa::base::allocator_shim_contents(tcx, kind) {
+        let words = method
+            .inputs
+            .iter()
+            .map(|input| match input.ty {
+                AllocatorTy::Layout => 2,
+                _ => 1,
+            })
+            .sum();
+        asm.add_forwarder(cilly::asm::Forwarder {
+            symbol: mangle_internal_symbol(tcx, &global_fn_name(method.name)),
+            target: Some(mangle_internal_symbol(tcx, &default_fn_name(method.name))),
+            words,
+            returns: matches!(method.output, AllocatorTy::ResultPtr),
+        });
+    }
+    // The marker a program calls to say it relies on this shim.
+    asm.add_forwarder(cilly::asm::Forwarder {
+        symbol: mangle_internal_symbol(tcx, NO_ALLOC_SHIM_IS_UNSTABLE),
+        target: None,
+        words: 0,
+        returns: false,
+    });
 }

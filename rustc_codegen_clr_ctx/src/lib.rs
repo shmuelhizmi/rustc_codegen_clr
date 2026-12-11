@@ -141,6 +141,10 @@ impl<'tcx> HasTypingEnv<'tcx> for MethodCompileCtx<'tcx, '_> {
 /// Escapes the name of a function
 pub fn function_name(name: SymbolName) -> String {
     let name: String = name.to_string();
+    // An LLVM intrinsic is no symbol: it is a function of the C runtime, named after it.
+    if let Some(intrinsic) = name.strip_prefix("llvm.") {
+        return format!("rcl_llvm_{}", intrinsic.replace('.', "_"));
+    }
     /*// Name TOO long
     if *crate::config::ESCAPE_NAMES {
         name = name.replace('.', "_dot_").replace('$', "_ds_");

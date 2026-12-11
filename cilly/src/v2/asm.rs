@@ -44,6 +44,32 @@ pub struct Assembly {
     /// The local index the first of `temps` gets.
     #[serde(skip)]
     temp_base: u32,
+    /// What this assembly is when it is compiled on its own, as one object file of a program.
+    #[serde(skip)]
+    unit: Option<Unit>,
+}
+/// What an assembly compiled on its own has to say about its symbols: the rest are the linker's business.
+#[derive(Default, Clone)]
+pub struct Unit {
+    /// The functions no other object can name.
+    internal_methods: FxHashSet<Interned<IString>>,
+    /// The functions another definition may replace.
+    weak_methods: FxHashSet<Interned<IString>>,
+    /// The statics this crate defines for every object to name.
+    exported_statics: FxHashSet<Interned<IString>>,
+    /// The statics another object defines.
+    foreign_statics: FxHashSet<Interned<IString>>,
+    /// The functions this object defines by handing its arguments on to another.
+    forwarders: Vec<Forwarder>,
+}
+/// A function defined by handing its arguments on: `symbol(words...)` calls `target(words...)`, or does nothing
+/// when it has no target. Every argument is one machine word, and so is the result when there is one.
+#[derive(Clone)]
+pub struct Forwarder {
+    pub symbol: String,
+    pub target: Option<String>,
+    pub words: usize,
+    pub returns: bool,
 }
 impl Index<Interned<IString>> for Assembly {
     type Output = str;
@@ -497,6 +523,60 @@ impl Assembly {
 
         idx
     }
+    /// Says this assembly is compiled on its own, as one object file of a program.
+    pub fn set_unit(&mut self) {
+        self.unit = Some(Unit::default());
+    }
+    /// Whether this assembly is compiled on its own, as one object file of a program.
+    #[must_use]
+    pub fn is_unit(&self) -> bool {
+        self.unit.is_some()
+    }
+    fn unit_mut(&mut self) -> &mut Unit {
+        self.unit
+            .as_mut()
+            .expect("only an assembly compiled on its own knows the linkage of its symbols")
+    }
+    /// No other object can name the function `name`.
+    pub fn mark_internal(&mut self, name: Interned<IString>) {
+        self.unit_mut().internal_methods.insert(name);
+    }
+    /// Another definition may replace the function `name`.
+    pub fn mark_weak(&mut self, name: Interned<IString>) {
+        self.unit_mut().weak_methods.insert(name);
+    }
+    /// This crate defines the static `name` for every object to name.
+    pub fn export_static(&mut self, name: Interned<IString>) {
+        self.unit_mut().exported_statics.insert(name);
+    }
+    /// Another object defines the static `name`.
+    pub fn declare_foreign_static(&mut self, name: Interned<IString>) {
+        self.unit_mut().foreign_statics.insert(name);
+    }
+    /// This object defines `forwarder`.
+    pub fn add_forwarder(&mut self, forwarder: Forwarder) {
+        self.unit_mut().forwarders.push(forwarder);
+    }
+    #[must_use]
+    pub fn forwarders(&self) -> &[Forwarder] {
+        self.unit.as_ref().map_or(&[], |unit| &unit.forwarders)
+    }
+    #[must_use]
+    pub fn is_internal(&self, name: Interned<IString>) -> bool {
+        (self.unit.as_ref()).is_some_and(|unit| unit.internal_methods.contains(&name))
+    }
+    #[must_use]
+    pub fn is_weak(&self, name: Interned<IString>) -> bool {
+        (self.unit.as_ref()).is_some_and(|unit| unit.weak_methods.contains(&name))
+    }
+    #[must_use]
+    pub fn is_exported_static(&self, name: Interned<IString>) -> bool {
+        (self.unit.as_ref()).is_some_and(|unit| unit.exported_statics.contains(&name))
+    }
+    #[must_use]
+    pub fn is_foreign_static(&self, name: Interned<IString>) -> bool {
+        (self.unit.as_ref()).is_some_and(|unit| unit.foreign_statics.contains(&name))
+    }
     /// Sets the number that keeps this crate's index-named statics apart from every other crate's.
     pub fn set_crate_salt(&mut self, salt: u64) {
         self.crate_salt = salt;
@@ -749,6 +829,12 @@ impl Assembly {
     }
     pub fn has_tcctor(&self) -> bool {
         self.has_builtin(TCCTOR, [], Type::Void)
+    }
+    pub fn has_user_init(&self) -> bool {
+        self.has_builtin(USER_INIT, [], Type::Void)
+    }
+    pub fn has_entrypoint(&self) -> bool {
+        self.has_builtin(ENTRYPOINT, [], Type::Void)
     }
     pub fn get_prealllocated_class_ref(&self, cref: ClassRef) -> Option<Interned<ClassRef>> {
         self.class_refs.1.get(&cref).copied()
@@ -1122,8 +1208,12 @@ impl Assembly {
                 continue;
             }
             let name = rustc_demangle::demangle(&self[mref.name()]).to_string();
+            // In an assembly compiled on its own, a missing function with a Rust path is another crate's and
+            // is not to be replaced by a builtin of the same last name.
+            let overridable =
+                !self.is_unit() || rustc_demangle::try_demangle(&self[mref.name()]).is_err();
             let name = self.alloc_string(name.split("::").last().unwrap());
-            if let Some(overrider) = override_methods.get(&name) {
+            if let Some(overrider) = override_methods.get(&name).filter(|_| overridable) {
                 let mref = mref.clone();
                 let implementation = overrider(mref_idx, self);
                 self.new_method(mref.into_def(implementation, Access::Private, self));
@@ -1178,14 +1268,17 @@ impl Assembly {
             let arg_names = (0..(self[mref.sig()].inputs().len()))
                 .map(|_| None)
                 .collect();
-            let imp = if self[mref.name()].contains("__rust_alloc")
+            let imp = if !self.is_unit()
+                && self[mref.name()].contains("__rust_alloc")
                 && !self[mref.name()].contains("__rust_alloc_error_handler")
             {
                 let alloc = MethodRef::aligned_alloc(self);
                 MethodImpl::wrapper(self.alloc_methodref(alloc), &mref, self)
-            } else if is_foreign_symbol(&self[mref.name()]) && mref.class() == *self.main_module() {
-                // Nothing defines it and its name is a C name: a foreign function, which the native link
-                // resolves.
+            } else if mref.class() == *self.main_module()
+                && (self.is_unit() || is_foreign_symbol(&self[mref.name()]))
+            {
+                // Nothing here defines it. Its name is a C name, or this assembly is one object of many: the
+                // native link resolves it.
                 MethodImpl::Extern {
                     lib: self.alloc_string("c"),
                     preserve_errno: preserve_errno.contains(&mref.name()),
@@ -1510,10 +1603,21 @@ impl Assembly {
                 .size()
                 .unwrap_or(self.ptr_size().try_into().unwrap())
                 .into(),
-            Type::ClassRef(class_ref_idx) => self[self.class_ref_to_def(class_ref_idx).unwrap()]
-                .explict_size()
-                .unwrap()
-                .into(),
+            Type::ClassRef(class_ref_idx) => {
+                let def = self.class_ref_to_def(class_ref_idx).unwrap_or_else(|| {
+                    panic!(
+                        "the type {} is used by value and not defined",
+                        self.class_ref(class_ref_idx).display(self)
+                    )
+                });
+                let size = self[def].explict_size().unwrap_or_else(|| {
+                    panic!(
+                        "the type {} is used by value and has no size",
+                        self.class_ref(class_ref_idx).display(self)
+                    )
+                });
+                size.into()
+            }
             Type::Float(float) => float.size().into(),
             Type::PlatformString => self.ptr_size(),
             Type::PlatformChar => 1,

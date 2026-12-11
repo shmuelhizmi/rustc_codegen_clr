@@ -137,13 +137,17 @@ pub fn start_wrapper(
     sigpipe: u8,
     asm: &mut Assembly,
 ) -> MethodDefIdx {
+    // An assembly compiled on its own is one object of the program: `main` runs every object's initialisers.
+    let initialises = !asm.is_unit();
     let start_sig = asm[start.sig()].clone();
     let argv_tpe = start_sig.inputs()[2];
     let main_module = asm.main_module();
     let entrypoint_name = asm.alloc_string("entrypoint");
     let start = asm.alloc_methodref(start);
     let main = asm.alloc_methodref(main);
-    asm.user_init();
+    if initialises {
+        asm.user_init();
+    }
     let void_fn = asm.sig([], Type::Void);
     let mut main_fn = |name: &str, sig, asm: &mut Assembly| {
         let mref = MethodRef::new(
@@ -155,8 +159,6 @@ pub fn start_wrapper(
         );
         asm.alloc_methodref(mref)
     };
-    let tcctor = main_fn(".tcctor", void_fn, asm);
-    let static_init = main_fn("static_init", void_fn, asm);
     let argc_sig = asm.sig([], Type::Int(Int::ISize));
     let argc = main_fn("rcl_argc", argc_sig, asm);
     let argv_sig = asm.sig([], argv_tpe);
@@ -175,16 +177,16 @@ pub fn start_wrapper(
         target: Int::I32,
         extend: crate::cilnode::ExtendKind::SignExtend,
     });
-    let blocks = vec![BasicBlock::new(
-        vec![
-            asm.alloc_root(CILRoot::call(tcctor, [])),
-            asm.alloc_root(CILRoot::call(static_init, [])),
-            asm.alloc_root(CILRoot::call(exit, [code])),
-            asm.alloc_root(CILRoot::VoidRet),
-        ],
-        0,
-        None,
-    )];
+    let mut roots = vec![];
+    if initialises {
+        let tcctor = main_fn(".tcctor", void_fn, asm);
+        let static_init = main_fn("static_init", void_fn, asm);
+        roots.push(asm.alloc_root(CILRoot::call(tcctor, [])));
+        roots.push(asm.alloc_root(CILRoot::call(static_init, [])));
+    }
+    roots.push(asm.alloc_root(CILRoot::call(exit, [code])));
+    roots.push(asm.alloc_root(CILRoot::VoidRet));
+    let blocks = vec![BasicBlock::new(roots, 0, None)];
     let sig = asm.sig([], Type::Void);
     let method = MethodDef::new(
         Access::Extern,

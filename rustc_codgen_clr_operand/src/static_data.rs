@@ -24,6 +24,24 @@ use rustc_span::def_id::DefId;
 
 pub fn add_static(def_id: DefId, ctx: &mut MethodCompileCtx<'_, '_>) -> Interned<CILNode> {
     let main_module_id = ctx.main_module();
+    if ctx.is_unit() && (!def_id.is_local() || ctx.tcx().is_foreign_item(def_id)) {
+        // Another object of the program defines and initialises it.
+        let symbol = ctx
+            .tcx()
+            .symbol_name(Instance::new_raw(def_id, List::empty()))
+            .to_string();
+        let thread_local = ctx
+            .tcx()
+            .codegen_fn_attrs(def_id)
+            .flags
+            .contains(rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags::THREAD_LOCAL);
+        let tpe = ctx.type_from_cache(static_ty(def_id, ctx.tcx()));
+        let sfld = ctx.add_static(tpe, symbol.clone(), thread_local, main_module_id, None, false);
+        let name = ctx.alloc_string(symbol);
+        ctx.declare_foreign_static(name);
+        let ptr = ctx.alloc_node(CILNode::LdStaticFieldAddress(sfld));
+        return ctx.cast_ptr(ptr, Int::U8);
+    }
     let alloc = ctx.tcx().eval_static_initializer(def_id).unwrap();
     let attrs = ctx.tcx().codegen_fn_attrs(def_id);
 
@@ -48,6 +66,10 @@ pub fn add_static(def_id: DefId, ctx: &mut MethodCompileCtx<'_, '_>) -> Interned
         None,
         false,
     );
+    if ctx.is_unit() {
+        let name = ctx.alloc_string(symbol.clone());
+        ctx.export_static(name);
+    }
     let ptr = ctx.alloc_node(CILNode::LdStaticFieldAddress(sfld));
     let ptr = ctx.cast_ptr(ptr, Int::U8);
     let ptr = ptr;

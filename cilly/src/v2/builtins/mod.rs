@@ -11,6 +11,7 @@ use super::{
     MethodDef, MethodImpl, MethodRef, Type,
 };
 
+pub mod alias;
 pub mod atomics;
 pub mod casts;
 pub mod math;
@@ -22,6 +23,7 @@ pub use int128::*;
 pub mod f16;
 pub use f16::*;
 pub mod simd;
+pub mod unit;
 pub mod unwind;
 
 pub fn insert_swap_at_generic(asm: &mut Assembly, patcher: &mut MissingMethodPatcher) {

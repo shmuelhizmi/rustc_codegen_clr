@@ -246,10 +246,19 @@ pub fn add_fn<'tcx, 'asm, 'a: 'asm>(
     };
     let sig_idx = ctx.alloc_sig(sig.clone());
     ctx.begin_temps(locals.len());
+    // A block this instance can never enter (the arm of a branch on a constant that is known once the
+    // generics are) is not lowered: rustc instantiates nothing such a block calls.
+    let reachable =
+        rustc_middle::mir::traversal::mono_reachable_as_bitset(mir, ctx.tcx(), ctx.instance());
     // Used for type-checking the CIL to ensure its validity.
     for (last_bb_id, block_data) in blocks.into_iter().enumerate() {
         let mut trees = Vec::new();
-        for statement in &block_data.statements {
+        let entered = reachable.contains(rustc_middle::mir::BasicBlock::from_usize(last_bb_id));
+        if !entered {
+            let msg = ctx.alloc_string("Entered a block that cannot be entered.");
+            trees.push(V1Root::V2(ctx.alloc_root(CILRoot::Unreachable(msg))).into());
+        }
+        for statement in block_data.statements.iter().filter(|_| entered) {
             if *crate::config::INSERT_MIR_DEBUG_COMMENTS {
                 rustc_middle::ty::print::with_no_trimmed_paths! {trees.push(V1Root::debug(&format!("{statement:?}"),ctx).into())};
                 rustc_middle::ty::print::with_no_trimmed_paths! {trees.push(V1Root::debug(&format!("{:?}",statement.source_info.span),ctx).into())};
@@ -282,7 +291,7 @@ pub fn add_fn<'tcx, 'asm, 'a: 'asm>(
             }
             trees.extend(statement_tree);
         }
-        if let Some(term) = &block_data.terminator {
+        if let Some(term) = block_data.terminator.as_ref().filter(|_| entered) {
             if *crate::config::INSERT_MIR_DEBUG_COMMENTS {
                 rustc_middle::ty::print::with_no_trimmed_paths! {trees.push(V1Root::debug(&format!("{term:?}"),ctx).into())};
             }
@@ -305,30 +314,22 @@ pub fn add_fn<'tcx, 'asm, 'a: 'asm>(
             }
             trees.extend(term_trees);
         }
+        let handler = entered
+            .then(|| {
+                handler_for_block(
+                    block_data,
+                    &mir.basic_blocks,
+                    ctx.tcx(),
+                    &ctx.instance(),
+                    mir,
+                )
+            })
+            .flatten();
+        let block = BasicBlock::new(trees, u32::try_from(last_bb_id).unwrap(), handler);
         if block_data.is_cleanup {
-            cleanup_bbs.push(BasicBlock::new(
-                trees,
-                u32::try_from(last_bb_id).unwrap(),
-                handler_for_block(
-                    block_data,
-                    &mir.basic_blocks,
-                    ctx.tcx(),
-                    &ctx.instance(),
-                    mir,
-                ),
-            ));
+            cleanup_bbs.push(block);
         } else {
-            normal_bbs.push(BasicBlock::new(
-                trees,
-                u32::try_from(last_bb_id).unwrap(),
-                handler_for_block(
-                    block_data,
-                    &mir.basic_blocks,
-                    ctx.tcx(),
-                    &ctx.instance(),
-                    mir,
-                ),
-            ));
+            normal_bbs.push(block);
         }
         //ops.extend(trees.iter().flat_map(|tree| tree.flatten()))
     }
@@ -486,6 +487,27 @@ pub fn add_item<'tcx>(
 
             Ok(())
         }
+    }
+}
+
+/// Records, for an assembly compiled on its own, how the other objects of the program see `item`.
+pub fn set_linkage<'tcx>(
+    asm: &mut Assembly,
+    item: MonoItem<'tcx>,
+    linkage: Linkage,
+    tcx: TyCtxt<'tcx>,
+) {
+    let MonoItem::Fn(_) = item else {
+        // A static of this crate is the program's: `add_static` says so.
+        return;
+    };
+    let name = asm.alloc_string(function_name(item.symbol_name(tcx)));
+    match linkage {
+        Linkage::Internal => asm.mark_internal(name),
+        Linkage::LinkOnceAny | Linkage::LinkOnceODR | Linkage::WeakAny | Linkage::WeakODR => {
+            asm.mark_weak(name);
+        }
+        _ => (),
     }
 }
 
