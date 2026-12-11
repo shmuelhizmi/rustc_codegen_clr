@@ -1325,8 +1325,14 @@ impl CExporter {
             return Ok(());
         }
         let class_name = escape_nonfn_name(&asm[class.name()]);
+        // A type that knows its alignment is laid out by its own offsets alone: the C compiler adds no padding of
+        // its own and aligns the type as Rust does, whether that is less (packed) or more than C would choose.
+        let (layout, packed) = match class.align() {
+            Some(align) => (format!("RCL_LAYOUT({align}) "), "RCL_PACKED "),
+            None => (String::new(), ""),
+        };
         if class.has_nonveralpping_layout() && class.explict_size().is_some() {
-            writeln!(type_defs, "typedef struct {class_name}{{")?;
+            writeln!(type_defs, "typedef struct {layout}{class_name}{{")?;
             let mut fields = class.fields().to_vec();
             fields.sort_by(|(_, _, a_offset), (_, _, b_offset)| {
                 a_offset.unwrap().cmp(&b_offset.unwrap())
@@ -1365,7 +1371,7 @@ impl CExporter {
             }
             writeln!(type_defs, "}} {class_name};")?;
         } else {
-            writeln!(type_defs, "typedef union {class_name}{{")?;
+            writeln!(type_defs, "typedef union {layout}{class_name}{{")?;
             for (field_tpe, fname, offset) in class.fields() {
                 let fname = escape_nonfn_name(&asm[*fname]);
                 let Some(offset) = offset else {
@@ -1380,7 +1386,7 @@ impl CExporter {
                 } else {
                     "".into()
                 };
-                writeln!(type_defs, "struct {{{pad} {field_tpe} f;}}{fname};")?;
+                writeln!(type_defs, "struct {packed}{{{pad} {field_tpe} f;}}{fname};")?;
             }
             if let Some(size) = class.explict_size() {
                 writeln!(type_defs, "char force_size[{size}];", size = size.get())?;
@@ -1708,6 +1714,10 @@ impl CExporter {
         // A function called with no declaration in sight returns `int` in C: a pointer it returns loses its upper
         // half, which shows only once the heap lies above 4 GiB (a thread's own arena does).
         cmd.arg("-Werror=implicit-function-declaration");
+        if !Self::is_tcc() {
+            // Every type is packed and carries its own alignment, so each pointer into one would be reported.
+            cmd.arg("-Wno-address-of-packed-member");
+        }
         if Self::is_tcc() {
             // tcc has no sanitizers and no optimisation levels; it needs to be told its thread-locals are real.
             // Its default is C99, where the C library does not declare `aligned_alloc`.

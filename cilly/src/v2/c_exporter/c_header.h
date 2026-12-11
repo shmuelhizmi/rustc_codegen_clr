@@ -25,6 +25,15 @@
 #ifdef __LCC__
 #define inline
 #endif
+/* The layout of a type whose alignment is known: no padding but its own, aligned to `align`. glibc defines
+   `__attribute__` away for compilers it does not know, so the other spelling is used. */
+#if defined(__GNUC__) || defined(__clang__) || defined(__TINYC__)
+#define RCL_PACKED __attribute((packed))
+#define RCL_LAYOUT(align) __attribute((packed, aligned(align)))
+#else
+#define RCL_PACKED
+#define RCL_LAYOUT(align)
+#endif
 #if !(defined(__TINYC__) || defined(__SDCC) || defined(_MSC_VER))
 #include <mm_malloc.h>
 #elif defined(_MSC_VER)
