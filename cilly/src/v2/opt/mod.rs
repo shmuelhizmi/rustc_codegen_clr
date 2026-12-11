@@ -812,12 +812,13 @@ impl MethodDef {
         // TODO: this is a hack, which makes root inlining optimizations not consume fuel.
         let fuel = std::sync::Mutex::new(&mut *fuel);
         let locals = self.locals().map(|locs| locs.to_vec()).unwrap();
+        let sig = self.sig();
         let mut cache2 = SideEffectInfoCache::default();
         self.map_roots(
             asm,
             &mut |root, asm| {
                 let mut root_fuel = fuel.lock().unwrap();
-                root_opt(root, asm, &mut root_fuel, cache, &locals)
+                root_opt(root, asm, &mut root_fuel, cache, (sig, &locals))
             },
             &mut |node, asm| {
                 let mut fuel = fuel.lock().unwrap();

@@ -6,14 +6,14 @@ use super::opt_if_fuel;
 pub use super::side_effect::*;
 use crate::bimap::Interned;
 use crate::cilroot::CmpKind;
-use crate::Assembly;
+use crate::{Assembly, FnSig};
 
 pub fn root_opt(
     root: CILRoot,
     asm: &mut Assembly,
     root_fuel: &mut OptFuel,
     cache: &mut SideEffectInfoCache,
-    locals: &[LocalDef],
+    (sig, locals): (Interned<FnSig>, &[LocalDef]),
 ) -> CILRoot {
     match root {
         CILRoot::Pop(pop) => match asm.get_node(pop) {
@@ -45,6 +45,17 @@ pub fn root_opt(
         CILRoot::InitObj(addr, tpe) => opt_init_obj(addr, tpe, asm, root_fuel),
         CILRoot::Branch(ref info) => {
             let (target, sub_target, cond) = info.as_ref();
+            // An order of two floats stays the node it is: the branches below have no way to say "or one of
+            // them is no number", so `a > b` not being true would become `a <= b`, which a NaN makes false too.
+            if let Some(BranchCond::True(test) | BranchCond::False(test)) = cond {
+                if let CILNode::BinOp(lhs, _, BinOp::Gt | BinOp::GtUn | BinOp::Lt | BinOp::LtUn) =
+                    asm.get_node(*test).clone()
+                {
+                    if matches!(asm[lhs].clone().typecheck(sig, locals, asm), Ok(Type::Float(_))) {
+                        return root;
+                    }
+                }
+            }
             match cond {
                 Some(BranchCond::False(cond)) => {
                     match asm.get_node(*cond) {
