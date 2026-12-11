@@ -41,6 +41,8 @@ pub(crate) struct Unit {
     asm: Assembly,
     /// Whether the object carries debug information.
     debug: bool,
+    /// The name the unit's phase timings carry: the crate's, then the unit's own.
+    timed_as: String,
 }
 
 /// An assembly for one unit named `name`, with nothing in it yet.
@@ -57,10 +59,12 @@ fn empty_unit(tcx: TyCtxt<'_>, name: &str) -> Assembly {
     asm
 }
 
-fn unit(tcx: TyCtxt<'_>, asm: Assembly) -> Unit {
+fn unit(tcx: TyCtxt<'_>, asm: Assembly, name: &str) -> Unit {
     Unit {
         asm,
         debug: tcx.sess.opts.debuginfo != rustc_session::config::DebugInfo::None,
+        // An incremental build names its units by a hash alone.
+        timed_as: format!("{}:{name}", tcx.crate_name(rustc_span::def_id::LOCAL_CRATE)),
     }
 }
 
@@ -87,8 +91,9 @@ fn lower(tcx: TyCtxt<'_>, name: Symbol) -> Unit {
     if cgu.is_primary() {
         add_entry(&mut asm, tcx);
     }
-    cilly::utilis::record_timing(&format!("{name}/lower"), phase);
-    unit(tcx, asm)
+    let unit = unit(tcx, asm, name.as_str());
+    cilly::utilis::record_timing(&format!("{}/lower", unit.timed_as), phase);
+    unit
 }
 
 /// The start of the program, in the unit of a program's own crate that the compiler names for it: `main` as C
@@ -131,16 +136,16 @@ pub(crate) fn add_entry(asm: &mut Assembly, tcx: TyCtxt<'_>) {
 
 /// Turns a lowered unit into its object file: the C of the unit, then the C compiler.
 fn compile(outputs: &OutputFilenames, module: ModuleCodegen<Unit>) -> Result<CompiledModule, String> {
-    let ModuleCodegen { name, module_llvm: Unit { mut asm, debug }, kind, .. } = module;
+    let ModuleCodegen { name, module_llvm: Unit { mut asm, debug, timed_as }, kind, .. } = module;
     let phase = std::time::Instant::now();
     asm.rust_void();
     asm.opt(&mut asm.fuel_from_env());
-    cilly::utilis::record_timing(&format!("{name}/opt"), phase);
+    cilly::utilis::record_timing(&format!("{timed_as}/opt"), phase);
     let phase = std::time::Instant::now();
     cilly::builtins::unit::finish(&mut asm);
-    cilly::utilis::record_timing(&format!("{name}/finish"), phase);
+    cilly::utilis::record_timing(&format!("{timed_as}/finish"), phase);
     let object = outputs.temp_path_for_cgu(OutputType::Object, &name);
-    cilly::c_exporter::CExporter::export_unit(&asm, &name, &object.with_extension("c"), &object, debug)
+    cilly::c_exporter::CExporter::export_unit(&asm, &timed_as, &object.with_extension("c"), &object, debug)
         .map_err(|err| err.to_string())?;
     Ok(CompiledModule {
         name,
@@ -193,7 +198,7 @@ impl ExtraBackendMethods for Units {
             words: 0,
             returns: false,
         });
-        unit(tcx, asm)
+        unit(tcx, asm, module_name)
     }
 
     fn compile_codegen_unit(
