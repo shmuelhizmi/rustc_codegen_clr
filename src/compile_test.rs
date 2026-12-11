@@ -812,6 +812,7 @@ run_test! {std,getopt,stable}
 run_test! {std,const_error,stable}
 run_test! {std,cell_test,unstable}
 run_test! {std,cstr,unstable}
+run_test! {std,enum128,stable}
 run_test! {std,format,unstable}
 run_test! {std,futex_test,stable}
 run_test! {std,futexrw_test,unstable}

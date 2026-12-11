@@ -166,14 +166,13 @@ pub fn set_discr<'tcx>(
             ..
         } => {
             let (tag_tpe, _) = enum_tag_info(layout, ctx);
-            let tag_val = std::convert::TryInto::<u64>::try_into(
+            let tag_val = tag_const(
                 ty.discriminant_for_variant(ctx.tcx(), variant_index)
                     .unwrap()
                     .val,
-            )
-            .expect("Enum varaint id can't fit in u64.");
-            let tag_val = V1Node::V2(ctx.alloc_node(tag_val));
-            let tag_val = crate::casts::int_to_int(Type::Int(Int::U64), tag_tpe, tag_val, ctx);
+                tag_tpe,
+                ctx,
+            );
             let enum_tag_name = ctx.alloc_string(crate::ENUM_TAG);
             V1Root::SetField {
                 addr: Box::new(enum_addr),
@@ -198,13 +197,7 @@ pub fn set_discr<'tcx>(
                 //let niche_llty = bx.cx().immediate_backend_type(niche.layout);
                 let niche_value = variant_index.as_u32() - niche_variants.start.as_u32();
                 let niche_value = u128::from(niche_value).wrapping_add(niche_start);
-                let tag_val = V1Node::V2(
-                    ctx.alloc_node(
-                        std::convert::TryInto::<u64>::try_into(niche_value)
-                            .expect("Enum varaint id can't fit in u64."),
-                    ),
-                );
-                let tag_val = crate::casts::int_to_int(Type::Int(Int::U64), tag_tpe, tag_val, ctx);
+                let tag_val = tag_const(niche_value, tag_tpe, ctx);
                 let enum_tag_name = ctx.alloc_string(crate::ENUM_TAG);
                 V1Root::SetField {
                     addr: Box::new(enum_addr),
@@ -231,13 +224,7 @@ pub fn get_discr<'tcx>(
             let discr_val = ty
                 .discriminant_for_variant(ctx.tcx(), index)
                 .map_or(u128::from(index.as_u32()), |discr| discr.val);
-            let tag_val = V1Node::V2(
-                ctx.alloc_node(
-                    std::convert::TryInto::<u64>::try_into(discr_val)
-                        .expect("Tag does not fit within a u64"),
-                ),
-            );
-            return crate::casts::int_to_int(Type::Int(Int::U64), tag_tpe, tag_val, ctx);
+            return tag_const(discr_val, tag_tpe, ctx);
         }
         Variants::Multiple {
             ref tag_encoding, ..
@@ -278,6 +265,14 @@ pub fn get_discr<'tcx>(
                 field: ctx.alloc_field(FieldDesc::new(enum_tpe, enum_tag_name, disrc_type)),
                 addr: enum_addr.into(),
             };
+            if matches!(disrc_type, Type::Int(Int::I128 | Int::U128)) {
+                let variants = (
+                    niche_variants.start.as_u32(),
+                    relative_max,
+                    untagged_variant.as_u32(),
+                );
+                return niche_discr_128(tag, disrc_type, niche_start, variants, ctx);
+            }
             // We have a subrange `niche_start..=niche_end` inside `range`.
             // If the value of the tag is inside this subrange, it's a
             // "niche value", an increment of the discriminant. Otherwise it
@@ -302,62 +297,7 @@ pub fn get_discr<'tcx>(
                 // } else {
                 //     untagged_variant
                 // }
-                let main_module = *ctx.main_module();
-                let is_niche = match tag_tpe {
-                    Type::Int(Int::U128) => {
-                        let mref = MethodRef::new(
-                            main_module,
-                            ctx.alloc_string("eq_u128"),
-                            ctx.sig([Type::Int(Int::U128), Type::Int(Int::U128)], Type::Bool),
-                            MethodKind::Static,
-                            vec![].into(),
-                        );
-                        call!(
-                            ctx.alloc_methodref(mref),
-                            [
-                                tag,
-                                V1Node::const_u128(
-                                    u128::from(niche_variants.start.as_u32(),),
-                                    ctx
-                                )
-                            ]
-                        )
-                    }
-                    Type::Int(Int::I128) => {
-                        let mref = MethodRef::new(
-                            main_module,
-                            ctx.alloc_string("eq_i128"),
-                            ctx.sig([Type::Int(Int::I128), Type::Int(Int::I128)], Type::Bool),
-                            MethodKind::Static,
-                            vec![].into(),
-                        );
-                        call!(
-                            ctx.alloc_methodref(mref),
-                            [
-                                tag,
-                                V1Node::const_i128(
-                                    u128::from(niche_variants.start.as_u32()),
-                                    ctx
-                                )
-                            ]
-                        )
-                    }
-
-                    _ => eq!(
-                        tag,
-                        crate::casts::int_to_int(
-                            Type::Int(Int::U64),
-                            disrc_type,
-                            V1Node::V2(
-                                ctx.alloc_node(
-                                    std::convert::TryInto::<u64>::try_into(niche_start)
-                                        .expect("tag is too big to fit within u64")
-                                )
-                            ),
-                            ctx
-                        )
-                    ),
-                }; //bx.icmp(IntPredicate::IntEQ, tag, niche_start);
+                let is_niche = eq!(tag, tag_const(niche_start, disrc_type, ctx));
 
                 let tagged_discr = crate::casts::int_to_int(
                     Type::Int(Int::U64),
@@ -370,69 +310,19 @@ pub fn get_discr<'tcx>(
                 // The special cases don't apply, so we'll have to go with
                 // the general algorithm.
                 //let tag = crate::casts::int_to_int(disrc_type.clone(), &Type::Int(Int::U64), tag);
-                let relative_discr = match tag_tpe {
-                    Type::Int(Int::I128 | Int::U128) => {
-                        todo!("niche encoidng of 128 bit wide tags is not fully supported yet")
-                    }
-                    _ => V1Node::Sub(
-                        Box::new(tag),
-                        Box::new(crate::casts::int_to_int(
-                            Type::Int(Int::U64),
-                            disrc_type,
-                            V1Node::V2(
-                                ctx.alloc_node(
-                                    std::convert::TryInto::<u64>::try_into(niche_start)
-                                        .expect("tag is too big to fit within u64"),
-                                ),
-                            ),
-                            ctx,
-                        )),
-                    ),
-                };
-                let gt = match tag_tpe {
-                    Type::Int(Int::U128) => {
-                        let mref = MethodRef::new(
-                            ClassRef::uint_128(ctx),
-                            ctx.alloc_string("op_GreaterThan"),
-                            ctx.sig([Type::Int(Int::U128), Type::Int(Int::U128)], Type::Bool),
-                            MethodKind::Static,
-                            vec![].into(),
-                        );
-                        call!(
-                            ctx.alloc_methodref(mref),
-                            [
-                                relative_discr.clone(),
-                                V1Node::const_u128(u128::from(relative_max), ctx)
-                            ]
-                        )
-                    }
-                    Type::Int(Int::I128) => {
-                        let mref = MethodRef::new(
-                            ClassRef::int_128(ctx),
-                            ctx.alloc_string("op_GreaterThan"),
-                            ctx.sig([Type::Int(Int::I128), Type::Int(Int::I128)], Type::Bool),
-                            MethodKind::Static,
-                            vec![].into(),
-                        );
-                        call!(
-                            ctx.alloc_methodref(mref),
-                            [
-                                relative_discr.clone(),
-                                V1Node::const_i128(u128::from(relative_max), ctx)
-                            ]
-                        )
-                    }
-
-                    _ => gt_un!(
-                        relative_discr.clone(),
-                        crate::casts::int_to_int(
-                            Type::Int(Int::U64),
-                            disrc_type,
-                            V1Node::V2(ctx.alloc_node(u64::from(relative_max))),
-                            ctx
-                        )
-                    ),
-                };
+                let relative_discr = V1Node::Sub(
+                    Box::new(tag),
+                    Box::new(tag_const(niche_start, disrc_type, ctx)),
+                );
+                let gt = gt_un!(
+                    relative_discr.clone(),
+                    crate::casts::int_to_int(
+                        Type::Int(Int::U64),
+                        disrc_type,
+                        V1Node::V2(ctx.alloc_node(u64::from(relative_max))),
+                        ctx
+                    )
+                );
                 let is_niche = eq!(gt, V1Node::V2(ctx.alloc_node(false)));
                 (
                     is_niche,
@@ -444,17 +334,7 @@ pub fn get_discr<'tcx>(
             let tagged_discr = if delta == 0 {
                 tagged_discr
             } else {
-                let delta = crate::casts::int_to_int(
-                    Type::Int(Int::U64),
-                    disrc_type,
-                    V1Node::V2(
-                        ctx.alloc_node(
-                            std::convert::TryInto::<u64>::try_into(delta)
-                                .expect("Tag does not fit within u64"),
-                        ),
-                    ),
-                    ctx,
-                );
+                let delta = tag_const(delta, disrc_type, ctx);
                 assert!(matches!(
                     disrc_type,
                     Type::Int(
@@ -493,4 +373,65 @@ pub fn get_discr<'tcx>(
     discr
 
     //discr
+}
+
+/// The constant `value` as a tag of type `tag_tpe`. Tag arithmetic wraps in the width of the tag, so a value wider
+/// than the tag is cut to it.
+fn tag_const(value: u128, tag_tpe: Type, ctx: &mut MethodCompileCtx<'_, '_>) -> V1Node {
+    if matches!(tag_tpe, Type::Int(Int::I128 | Int::U128)) {
+        let value = V1Node::V2(ctx.alloc_node(cilly::Const::U128(value)));
+        return crate::casts::int_to_int(Type::Int(Int::U128), tag_tpe, value, ctx);
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let value = V1Node::V2(ctx.alloc_node(value as u64));
+    crate::casts::int_to_int(Type::Int(Int::U64), tag_tpe, value, ctx)
+}
+
+/// The discriminant a niche in a 128-bit tag stands for. `variants` is the first variant the niche counts, how many
+/// more follow it, and the variant every other tag means. The tag's distance from `niche_start` is taken in 128
+/// bits; within the niche it is a small count, so the rest is done in 64.
+fn niche_discr_128(
+    tag: V1Node,
+    tag_tpe: Type,
+    niche_start: u128,
+    variants: (u32, u32, u32),
+    ctx: &mut MethodCompileCtx<'_, '_>,
+) -> V1Node {
+    let (first, relative_max, untagged) = variants;
+    let wide = Type::Int(Int::U128);
+    let word = Type::Int(Int::U64);
+    let main_module = *ctx.main_module();
+    let mut helper = |name: &str, output, ctx: &mut MethodCompileCtx<'_, '_>| {
+        let mref = MethodRef::new(
+            main_module,
+            ctx.alloc_string(name),
+            ctx.sig([wide, wide], output),
+            MethodKind::Static,
+            vec![].into(),
+        );
+        ctx.alloc_methodref(mref)
+    };
+    let tag = crate::casts::int_to_int(tag_tpe, wide, tag, ctx);
+    let relative = call!(
+        helper("sub_u128", wide, ctx),
+        [tag, V1Node::const_u128(niche_start, ctx)]
+    );
+    let above = call!(
+        helper("gt_u128", Type::Bool, ctx),
+        [
+            relative.clone(),
+            V1Node::const_u128(u128::from(relative_max), ctx)
+        ]
+    );
+    let is_niche = eq!(above, V1Node::V2(ctx.alloc_node(false)));
+    let counted = crate::casts::int_to_int(wide, word, relative, ctx)
+        + V1Node::V2(ctx.alloc_node(u64::from(first)));
+    let discr = V1Node::select(
+        word,
+        counted,
+        V1Node::V2(ctx.alloc_node(u64::from(untagged))),
+        is_niche,
+        ctx,
+    );
+    crate::casts::int_to_int(word, tag_tpe, discr, ctx)
 }
