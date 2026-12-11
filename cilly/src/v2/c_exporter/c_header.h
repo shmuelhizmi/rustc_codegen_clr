@@ -344,12 +344,20 @@ static inline int32_t System_Numerics_BitOperations_LeadingZeroCountusizei32(uin
 #define System_Numerics_BitOperations_LeadingZeroCounti64i32(val) System_Numerics_BitOperations_LeadingZeroCountu64i32((uint64_t)(val))
 #endif
 
-#define System_Numerics_BitOperations_PopCountusizei32(val) __builtin_popcountll((uint64_t)val)
-#define System_Numerics_BitOperations_PopCountu32i32(val) __builtin_popcountll((uint32_t)val)
-#define System_Numerics_BitOperations_PopCountu64i32(val) __builtin_popcountll((uint64_t)val)
+/* The count of set bits. tcc calls a function of its runtime library for the builtin, so there it is the
+   processor's own instruction, which every x86-64 processor since 2008 has. */
+#if defined(__TINYC__) && defined(__x86_64__)
+#define RCL_POPCOUNT(val) \
+    ({ uint64_t rcl_bits = (val); __asm__("popcnt %0, %0" : "+r"(rcl_bits) : : "cc"); (int32_t)rcl_bits; })
+#else
+#define RCL_POPCOUNT(val) __builtin_popcountll(val)
+#endif
+#define System_Numerics_BitOperations_PopCountusizei32(val) RCL_POPCOUNT((uint64_t)(val))
+#define System_Numerics_BitOperations_PopCountu32i32(val) RCL_POPCOUNT((uint32_t)(val))
+#define System_Numerics_BitOperations_PopCountu64i32(val) RCL_POPCOUNT((uint64_t)(val))
 #ifndef __SDCC
 static inline rcl_u128 System_UInt128_PopCountu128u128(rcl_u128 val) {
-    return RCL_U128_FROM_U64(__builtin_popcountll(RCL_128_LO64(val)) + __builtin_popcountll(RCL_128_HI64(val)));
+    return RCL_U128_FROM_U64(RCL_POPCOUNT(RCL_128_LO64(val)) + RCL_POPCOUNT(RCL_128_HI64(val)));
 }
 #endif
 
@@ -653,7 +661,39 @@ static inline float System_Double_Logf64f64(float input){
    gcc, clang and tcc all have the generic __atomic_compare_exchange and __atomic_exchange builtins for objects of
    1, 2, 4 and 8 bytes. Every operation is sequentially consistent (order 5), which is right for any ordering asked.
    CompareExchange returns the value seen: the comparand when it exchanged, the other value when it did not. */
-#if !(defined(__SDCC) || defined(__LCC__))
+#if defined(__TINYC__) && defined(__x86_64__)
+/* tcc calls a function of its runtime library for each builtin and inlines no function, so there both are the
+   processor's own instructions, written where they are used. */
+#define RCL_CAS(TYPE, addr, value, comparand) \
+    ({ TYPE rcl_seen = (TYPE)(comparand); TYPE rcl_new = (TYPE)(value); TYPE *rcl_at = (TYPE *)(addr); \
+       __asm__ volatile("lock; cmpxchg %2, (%1)" : "+a"(rcl_seen) : "r"(rcl_at), "r"(rcl_new) : "memory", "cc"); \
+       rcl_seen; })
+#define RCL_SWAP(TYPE, addr, value) \
+    ({ TYPE rcl_new = (TYPE)(value); TYPE *rcl_at = (TYPE *)(addr); \
+       __asm__ volatile("xchg %0, (%1)" : "+r"(rcl_new) : "r"(rcl_at) : "memory"); \
+       rcl_new; })
+#define System_Threading_Interlocked_CompareExchangeru8u8u8u8(addr, value, comparand) RCL_CAS(uint8_t, addr, value, comparand)
+#define System_Threading_Interlocked_Exchangeru8u8u8(addr, value) RCL_SWAP(uint8_t, addr, value)
+#define System_Threading_Interlocked_CompareExchangeri8i8i8i8(addr, value, comparand) RCL_CAS(int8_t, addr, value, comparand)
+#define System_Threading_Interlocked_Exchangeri8i8i8(addr, value) RCL_SWAP(int8_t, addr, value)
+#define System_Threading_Interlocked_CompareExchangeru16u16u16u16(addr, value, comparand) RCL_CAS(uint16_t, addr, value, comparand)
+#define System_Threading_Interlocked_Exchangeru16u16u16(addr, value) RCL_SWAP(uint16_t, addr, value)
+#define System_Threading_Interlocked_CompareExchangeri16i16i16i16(addr, value, comparand) RCL_CAS(int16_t, addr, value, comparand)
+#define System_Threading_Interlocked_Exchangeri16i16i16(addr, value) RCL_SWAP(int16_t, addr, value)
+#define System_Threading_Interlocked_CompareExchangeru32u32u32u32(addr, value, comparand) RCL_CAS(uint32_t, addr, value, comparand)
+#define System_Threading_Interlocked_Exchangeru32u32u32(addr, value) RCL_SWAP(uint32_t, addr, value)
+#define System_Threading_Interlocked_CompareExchangeri32i32i32i32(addr, value, comparand) RCL_CAS(int32_t, addr, value, comparand)
+#define System_Threading_Interlocked_Exchangeri32i32i32(addr, value) RCL_SWAP(int32_t, addr, value)
+#define System_Threading_Interlocked_CompareExchangeru64u64u64u64(addr, value, comparand) RCL_CAS(uint64_t, addr, value, comparand)
+#define System_Threading_Interlocked_Exchangeru64u64u64(addr, value) RCL_SWAP(uint64_t, addr, value)
+#define System_Threading_Interlocked_CompareExchangeri64i64i64i64(addr, value, comparand) RCL_CAS(int64_t, addr, value, comparand)
+#define System_Threading_Interlocked_Exchangeri64i64i64(addr, value) RCL_SWAP(int64_t, addr, value)
+#define System_Threading_Interlocked_CompareExchangerusizeusizeusizeusize(addr, value, comparand) RCL_CAS(uintptr_t, addr, value, comparand)
+#define System_Threading_Interlocked_Exchangerusizeusizeusize(addr, value) RCL_SWAP(uintptr_t, addr, value)
+#define System_Threading_Interlocked_CompareExchangerisizeisizeisizeisize(addr, value, comparand) RCL_CAS(intptr_t, addr, value, comparand)
+#define System_Threading_Interlocked_Exchangerisizeisizeisize(addr, value) RCL_SWAP(intptr_t, addr, value)
+#define RCL_INTERLOCKED(TYPE, NAME)
+#elif !(defined(__SDCC) || defined(__LCC__))
 #define RCL_INTERLOCKED(TYPE, NAME) \
 static inline TYPE System_Threading_Interlocked_CompareExchanger##NAME##NAME##NAME##NAME(TYPE *addr, TYPE value, TYPE comparand) \
 { \
