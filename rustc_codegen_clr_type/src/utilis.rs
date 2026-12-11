@@ -242,7 +242,26 @@ pub fn is_zst<'tcx>(ty: rustc_middle::ty::Ty<'tcx>, tcx: TyCtxt<'tcx>) -> bool {
         .layout;
     layout.is_zst()
 }
+thread_local! {
+    /// The names `adt_name` has made, by the type's definition and the address of its interned arguments. Each
+    /// codegen unit of a crate asks for the names of the types it uses, and most types are used by many.
+    static ADT_NAMES: std::cell::RefCell<rustc_data_structures::fx::FxHashMap<(DefId, usize), String>> =
+        std::cell::RefCell::new(Default::default());
+}
 pub fn adt_name<'tcx>(
+    adt: AdtDef<'tcx>,
+    tcx: TyCtxt<'tcx>,
+    gargs: &'tcx List<GenericArg<'tcx>>,
+) -> String {
+    let key = (adt.did(), std::ptr::from_ref(gargs).addr());
+    if let Some(name) = ADT_NAMES.with(|names| names.borrow().get(&key).cloned()) {
+        return name;
+    }
+    let name = make_adt_name(adt, tcx, gargs);
+    ADT_NAMES.with(|names| names.borrow_mut().insert(key, name.clone()));
+    name
+}
+fn make_adt_name<'tcx>(
     adt: AdtDef<'tcx>,
     tcx: TyCtxt<'tcx>,
     gargs: &'tcx List<GenericArg<'tcx>>,

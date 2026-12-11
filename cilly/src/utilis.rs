@@ -352,30 +352,55 @@ pub fn assert_unique<T: std::hash::Hash + PartialEq + Eq>(val: &[T], msg: impl D
         assert_eq!(set.len(), val.len(), "{msg:?}");
     }
 }
+/// What `escape_class_name` writes in place of a character an identifier cannot hold.
+fn class_name_escape(c: char) -> Option<&'static str> {
+    Some(match c {
+        '$' => "_dsig_",
+        '<' => "_lt_",
+        '\'' => "_ap_",
+        ' ' => "_spc_",
+        '>' => "_gt_",
+        '(' => "_lpar_",
+        ')' => "_rpar",
+        '{' => "_lbra_",
+        '}' => "_rbra",
+        '[' => "_lsbra_",
+        ']' => "_rsbra_",
+        '+' => "_pls_",
+        '-' => "_hyp_",
+        ',' => "_com_",
+        '*' => "_ptr_",
+        '#' => "_hsh_",
+        '&' => "_ref_",
+        ';' => "_scol_",
+        '!' => "_excl_",
+        '\"' => "_qt_",
+        _ => return None,
+    })
+}
+/// The name of a class for the path of a Rust type: path separators become dots, and each character an
+/// identifier cannot hold becomes a word. Every type of a program is named through here, so the name is
+/// written in one pass.
 #[must_use]
 pub fn escape_class_name(name: &str) -> String {
-    name.replace("::", ".")
-        .replace("..", ".")
-        .replace('$', "_dsig_")
-        .replace('<', "_lt_")
-        .replace('\'', "_ap_")
-        .replace(' ', "_spc_")
-        .replace('>', "_gt_")
-        .replace('(', "_lpar_")
-        .replace(')', "_rpar")
-        .replace('{', "_lbra_")
-        .replace('}', "_rbra")
-        .replace('[', "_lsbra_")
-        .replace(']', "_rsbra_")
-        .replace('+', "_pls_")
-        .replace('-', "_hyp_")
-        .replace(',', "_com_")
-        .replace('*', "_ptr_")
-        .replace('#', "_hsh_")
-        .replace('&', "_ref_")
-        .replace(';', "_scol_")
-        .replace('!', "_excl_")
-        .replace('\"', "_qt_")
+    let dotted;
+    let name = if name.contains("::") || name.contains("..") {
+        dotted = name.replace("::", ".").replace("..", ".");
+        dotted.as_str()
+    } else {
+        name
+    };
+    if !name.chars().any(|c| class_name_escape(c).is_some()) {
+        return name.to_owned();
+    }
+    let mut escaped = String::with_capacity(name.len() + 32);
+    for c in name.chars() {
+        match class_name_escape(c) {
+            Some(word) => escaped.push_str(word),
+            None => escaped.push(c),
+        }
+    }
+    escaped
 }
 /*
 #[test]

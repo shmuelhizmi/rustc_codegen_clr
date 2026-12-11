@@ -1217,12 +1217,20 @@ impl Assembly {
 
                 continue;
             }
-            let name = rustc_demangle::demangle(&self[mref.name()]).to_string();
             // In an assembly compiled on its own, a missing function with a Rust path is another crate's and
-            // is not to be replaced by a builtin of the same last name.
-            let overridable =
-                !self.is_unit() || rustc_demangle::try_demangle(&self[mref.name()]).is_err();
-            let name = self.alloc_string(name.split("::").last().unwrap());
+            // is not to be replaced by a builtin of the same last name. Most missing functions are such, and
+            // their names are not demangled to find that out twice.
+            let mangled = is_rust_symbol(&self[mref.name()]);
+            let overridable = !self.is_unit() || !mangled;
+            let name = if !overridable {
+                mref.name()
+            } else if mangled {
+                let name = rustc_demangle::demangle(&self[mref.name()]).to_string();
+                self.alloc_string(name.split("::").last().unwrap())
+            } else {
+                let name = self[mref.name()].split("::").last().unwrap().to_owned();
+                self.alloc_string(name)
+            };
             if let Some(overrider) = override_methods.get(&name).filter(|_| overridable) {
                 let mref = mref.clone();
                 let implementation = overrider(mref_idx, self);
@@ -2104,5 +2112,10 @@ fn is_foreign_symbol(name: &str) -> bool {
         .next()
         .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && rustc_demangle::try_demangle(name).is_err()
+        && !is_rust_symbol(name)
+}
+/// Whether `name` is a mangled Rust name. Only a name with the start of one is given to the demangler.
+fn is_rust_symbol(name: &str) -> bool {
+    ["_R", "_ZN", "ZN", "__ZN", "__R", "R"].iter().any(|start| name.starts_with(start))
+        && rustc_demangle::try_demangle(name).is_ok()
 }
