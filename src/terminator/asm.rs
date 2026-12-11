@@ -329,8 +329,36 @@ fn clobbered(reg: rustc_target::asm::InlineAsmRegOrRegClass) -> Option<Option<St
     Seat::of(rustc_target::asm::InlineAsmRegOrRegClass::Reg(rustc_target::asm::InlineAsmReg::X86(reg)))
         .map(|seat| seat.fixed)
 }
+/// A reference to a numbered label, `2f` or `2b`, is one word to the GNU assembler. A macro that makes it of
+/// tokens writes `2 f`, which the compiler's own assembler also takes: the two are put together again.
+fn joined_labels(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(|c: char| c.is_ascii_digit()) {
+        let (before, number_on) = rest.split_at(at);
+        let digits = number_on.len() - number_on.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let (number, after) = number_on.split_at(digits);
+        let spaces = after.len() - after.trim_start_matches(' ').len();
+        let mut tail = after[spaces..].chars();
+        let direction = tail.next().filter(|c| matches!(c, 'f' | 'b'));
+        let ends = tail.next().is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+        let starts = before.chars().next_back().is_none_or(|c| c.is_ascii_whitespace() || c == ',');
+        out.push_str(before);
+        out.push_str(number);
+        rest = match direction {
+            Some(direction) if spaces > 0 && ends && starts => {
+                out.push(direction);
+                &after[spaces + 1..]
+            }
+            _ => after,
+        };
+    }
+    out.push_str(rest);
+    out
+}
 /// A piece of an assembly template as a C string that is a GNU C template holds it.
 fn template_text(text: &str) -> String {
+    let text = &joined_labels(text);
     let mut out = String::with_capacity(text.len() + 8);
     for c in text.chars() {
         match c {
