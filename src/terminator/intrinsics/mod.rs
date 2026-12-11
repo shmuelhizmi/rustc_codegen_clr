@@ -1081,35 +1081,25 @@ fn intrinsic_slow<'tcx>(
     call_instance: Instance<'tcx>,
     source_info: rustc_middle::mir::SourceInfo,
 ) -> Vec<V1Root> {
-    let span = source_info.span;
-    // Then, demangle the type name, converting it to a Rust-style one (eg. `core::option::Option::h8zc8s`)
-    let demangled = rustc_demangle::demangle(fn_name);
-    // Using formating preserves the generic hash.
-    let demangled = format!("{demangled:#}");
-    if demangled == fn_name {
-        let intrinsic = ctx.tcx().intrinsic(call_instance.def_id()).unwrap();
-        if intrinsic.must_be_overridden {
-            // The crate still compiles: most code that names such an intrinsic is never run.
-            let message = format!("the intrinsic {} is not supported", intrinsic.name);
-            ctx.tcx()
-                .dcx()
-                .span_warn(span, format!("{message}: the program ends where it reaches it"));
-            return vec![V1Root::throw(&message, ctx)];
-        }
-        super::call::call_inner(
-            Instance::new_raw(call_instance.def_id(), call_instance.args)
-                .ty(ctx.tcx(), TypingEnv::fully_monomorphized()),
-            Instance::new_raw(call_instance.def_id(), call_instance.args),
-            ctx,
-            args,
-            destination,
-            source_info,
-        )
-    } else {
-        assert!(demangled.contains("::"));
-        let striped = demangled_to_stem(&demangled);
-        handle_intrinsic(striped, args, destination, call_instance, source_info, ctx)
+    let intrinsic = ctx.tcx().intrinsic(call_instance.def_id()).unwrap();
+    if intrinsic.must_be_overridden {
+        // The crate still compiles: most code that names such an intrinsic is never run.
+        let message = format!("the intrinsic {fn_name} is not supported");
+        ctx.tcx()
+            .dcx()
+            .span_warn(source_info.span, format!("{message}: the program ends where it reaches it"));
+        return vec![V1Root::throw(&message, ctx)];
     }
+    // The intrinsic has a body of its own in the standard library.
+    super::call::call_inner(
+        Instance::new_raw(call_instance.def_id(), call_instance.args)
+            .ty(ctx.tcx(), TypingEnv::fully_monomorphized()),
+        Instance::new_raw(call_instance.def_id(), call_instance.args),
+        ctx,
+        args,
+        destination,
+        source_info,
+    )
 }
 fn volitale_load<'tcx>(
     args: &[Spanned<Operand<'tcx>>],
@@ -1139,17 +1129,6 @@ fn caller_location<'tcx>(
 ) -> V1Root {
     let location = crate::caller_location::of_call(source_info, ctx);
     place_set(destination, location, ctx)
-}
-fn demangled_to_stem(s: &str) -> &str {
-    let mut res = None;
-    //.filter(|part|!(part.contains('<') | part.contains('>'))).last().unwrap()
-    for element in s.split("::") {
-        if element.contains('<') {
-            break;
-        }
-        res = Some(element);
-    }
-    res.unwrap()
 }
 /// The float type of an operand of a float intrinsic that is generic over its float.
 fn float_of_arg<'tcx>(arg: &Operand<'tcx>, ctx: &mut MethodCompileCtx<'tcx, '_>) -> Float {
@@ -1207,9 +1186,4 @@ fn float_binop<'tcx>(
         ),
         ctx,
     )]
-}
-#[test]
-fn test_intrinsic_slow_escape() {
-    const BAD:&str = "core::intrinsics::ptr_offset_from_unsigned::<(rustc_hir::def::LifetimeRes, rustc_resolve::late::diagnostics::LifetimeElisionCandidate)";
-    assert_eq!(demangled_to_stem(BAD), "ptr_offset_from_unsigned");
 }

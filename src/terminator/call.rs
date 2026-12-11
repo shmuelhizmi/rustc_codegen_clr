@@ -451,10 +451,12 @@ pub fn call_inner<'tcx>(
     }
     let call_info = CallInfo::sig_from_instance_(instance, ctx);
 
-    let function_name = function_name(ctx.tcx().symbol_name(instance));
-    if matches!(instance.def, InstanceKind::Intrinsic(_)) {
+    if let InstanceKind::Intrinsic(intrinsic) = instance.def {
+        // An intrinsic is known by its own name. Its symbol also holds its generic arguments, and is cut where
+        // they make it too long to read the name back from.
+        let name = ctx.tcx().item_name(intrinsic);
         return super::intrinsics::handle_intrinsic(
-            &function_name,
+            name.as_str(),
             args,
             destination,
             instance,
@@ -462,6 +464,7 @@ pub fn call_inner<'tcx>(
             ctx,
         );
     }
+    let function_name = function_name(ctx.tcx().symbol_name(instance));
     if *crate::config::C_MODE && function_name == "_Unwind_RaiseException" {
         // The unwinder's entry: here a panic unwinds by returning (see `crate::unwind`), so the exception is
         // left where each caller looks, and what the unwinder would answer is never read.
