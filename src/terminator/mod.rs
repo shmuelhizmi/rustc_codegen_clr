@@ -18,6 +18,7 @@ use rustc_middle::{
 };
 use rustc_span::Spanned;
 
+mod asm;
 mod call;
 mod intrinsics;
 pub fn handle_call_terminator<'tycxt>(
@@ -320,17 +321,11 @@ pub fn handle_terminator<'tcx>(
             ]
         }
         TerminatorKind::InlineAsm {
-            template: _,
-            operands: _,
-            options: _,
-            line_spans: _,
-            unwind: _,
-            targets: _,
-            asm_macro: _,
-        } => {
-            eprintln!("Inline assembly is not yet supported!");
-            vec![V1Root::throw("Inline assembly is not yet supported!", ctx).into()]
-        }
+            template,
+            operands,
+            targets,
+            ..
+        } => asm::inline_asm(template, operands, targets, ctx),
         TerminatorKind::UnwindTerminate(_) => {
             let loc = terminator.source_info.span;
             vec![
