@@ -4,10 +4,8 @@
 *.o
 *.d
 *.rmeta
-*.lock
 test/out
 /target
-/Cargo.lock
 .vscode/
 *.bc
 *log.txt
