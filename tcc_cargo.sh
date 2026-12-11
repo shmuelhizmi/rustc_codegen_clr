@@ -97,7 +97,10 @@ export CC=gcc CC_FAST="$tcc"
 # The flags are the target's alone: what runs on the host while building keeps LLVM and is linked by mold.
 export CARGO_UNSTABLE_TARGET_APPLIES_TO_HOST=true CARGO_TARGET_APPLIES_TO_HOST=false CARGO_UNSTABLE_HOST_CONFIG=true
 export CARGO_HOST_RUSTFLAGS="-Zthreads=8 -Clink-arg=-fuse-ld=mold"
-export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="$(target_flags) -Zthreads=8 --sysroot $sysroot"
+# The standard library's checks of what unsafe code must keep (an index in range, a sum that fits, a pointer
+# aligned) are each a function: LLVM folds it into its caller, tcc calls it, once for every step of a loop over a
+# range. They are left out here; a build by LLVM keeps them.
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="$(target_flags) -Zthreads=8 -Zub-checks=no --sysroot $sysroot"
 # The backend names no vector feature, and ring does not compile without the two every x86_64 has.
 export CRATE_TARGET_FEATURES="ring=sse,sse2"
 # tcc gives every variable of a function a place of its own on the stack, so a thread needs more of it than the
