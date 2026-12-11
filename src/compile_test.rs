@@ -780,6 +780,7 @@ run_test! {control_flow,cf_for,stable}
 run_test! {control_flow,drop,stable}
 run_test! {fuzz,test0,stable}
 run_test! {fuzz,test1,stable}
+run_test! {intrinsics,copy_overlap,stable}
 run_test! {intrinsics,addr_of,stable}
 run_test! {intrinsics,alloc,stable}
 run_test! {intrinsics,arith_offset,stable}

@@ -1066,7 +1066,9 @@ impl CExporter {
                 let dst = Self::node_to_string(asm[*dst].clone(), asm, locals, inputs, sig)?;
                 let src = Self::node_to_string(asm[*src].clone(), asm, locals, inputs, sig)?;
                 let len = Self::node_to_string(asm[*len].clone(), asm, locals, inputs, sig)?;
-                format!("memcpy(({dst}),({src}),({len}));")
+                // `ptr::copy` is among what copies a block, and its two ranges may overlap: `memcpy` is then
+                // undefined, and an optimising compiler that copies inline does corrupt the bytes.
+                format!("memmove(({dst}),({src}),({len}));")
             }
             CILRoot::CallI(info) => {
                 let (fn_ptr, fn_ptr_sig, args) = info.as_ref();
