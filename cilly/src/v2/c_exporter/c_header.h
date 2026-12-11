@@ -1150,6 +1150,8 @@ RCL_SIMD_FLOAT(f64, double, int64_t, )
 static inline void rcl_llvm_x86_sse_sfence(void) {}
 static inline void rcl_llvm_x86_sse2_lfence(void) {}
 static inline void rcl_llvm_x86_sse2_mfence(void) {}
+/* A hint that memory will be read or written soon: nothing has to be done about it. */
+static inline void rcl_llvm_prefetch_p0(const void *at, int32_t write, int32_t locality, int32_t kind) { (void)at; (void)write; (void)locality; (void)kind; }
 /* The eight comparisons of `cmpps`; the last four are the first four negated, so they hold for a NaN. */
 static inline int rcl_x86_cmp(double x, double y, int predicate) {
     switch (predicate & 7) {
