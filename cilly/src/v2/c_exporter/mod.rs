@@ -1726,7 +1726,6 @@ impl CExporter {
         if is_main {
             cmd.arg("-DMAIN_FILE");
         }
-        cmd.args(env_c_args());
         cmd.args(["-fPIC", "-c"]).arg(c_path).arg("-o").arg(object);
         if debug {
             cmd.arg("-g");
@@ -1740,8 +1739,12 @@ impl CExporter {
         } else {
             cmd.args(["-Wno-address-of-packed-member", "-Wno-unused-function"]);
             cmd.args(RUST_RULES);
-            cmd.arg(if *NO_OPT { "-O0" } else { "-O2" });
+            // The first level: the second took half again as long on the crates measured, and their tests ran
+            // no faster for it.
+            cmd.arg(if *NO_OPT { "-O0" } else { "-O1" });
         }
+        // What the build asks of the C compiler comes last, and so over what is asked here.
+        cmd.args(env_c_args());
         let out = cmd.output()?;
         crate::utilis::record_timing(&format!("{name}/compile_c"), phase);
         if out.status.success() {
