@@ -231,6 +231,20 @@ fn place_elem_get<'a>(
                 }
             }
         }
+        PlaceElem::Subslice { from, to, from_end } => {
+            let curr_ty = curr_type
+                .as_ty()
+                .expect("INVALID PLACE: Indexing into enum variant???");
+            // A part of a slice has no size, so it has no value to get; a part of an array is an array.
+            let TyKind::Array(element, _) = curr_ty.kind() else {
+                todo!("Can't get the value of a part of {curr_ty}")
+            };
+            assert!(!from_end, "a part of an array is counted from its start");
+            let part = Ty::new_array(ctx.tcx(), *element, to - from);
+            let addr = super::array_part_address(ctx, *element, part, (addr_calc, *from));
+            let part = ctx.type_from_cache(part);
+            ctx.load(addr, part)
+        }
         _ => todo!("Can't handle porojection {place_elem:?} in get"),
     }
 }

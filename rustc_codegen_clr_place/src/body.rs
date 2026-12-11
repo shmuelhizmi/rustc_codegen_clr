@@ -260,7 +260,6 @@ pub fn place_elem_body<'tcx>(
                 .as_ty()
                 .expect("INVALID PLACE: Indexing into enum variant???");
             let index = ctx.alloc_node(Const::USize(*offset));
-            assert!(!from_end);
             match curr_ty.kind() {
                 TyKind::Slice(inner) => {
                     let inner = ctx.monomorphize(*inner);
@@ -271,6 +270,18 @@ pub fn place_elem_body<'tcx>(
                         ctx.alloc_string(cilly::DATA_PTR),
                         ctx.nptr(Type::Void),
                     );
+                    // Counted from the end, the offset is taken from the length of the slice.
+                    let index = if *from_end {
+                        let length = FieldDesc::new(
+                            slice,
+                            ctx.alloc_string(cilly::METADATA),
+                            Type::Int(Int::USize),
+                        );
+                        let length = ctx.ld_field(parrent_node, length);
+                        ctx.biop(length, index, BinOp::Sub)
+                    } else {
+                        index
+                    };
 
                     let addr = ctx.ld_field(parrent_node, desc);
                     let addr = ctx.cast_ptr(addr, inner_type);
@@ -309,6 +320,20 @@ pub fn place_elem_body<'tcx>(
                     rustc_middle::ty::print::with_no_trimmed_paths! { todo!("Can't index into {curr_ty}!")}
                 }
             }
+        }
+        PlaceElem::Subslice { from, to, from_end } => {
+            let curr_ty = curr_ty
+                .as_ty()
+                .expect("INVALID PLACE: Indexing into enum variant???");
+            let TyKind::Array(element, _) = curr_ty.kind() else {
+                todo!("Can't project into a part of {curr_ty}")
+            };
+            assert!(!from_end, "a part of an array is counted from its start");
+            let part = Ty::new_array(ctx.tcx(), *element, to - from);
+            (
+                part.into(),
+                super::array_part_address(ctx, *element, part, (parrent_node, *from)),
+            )
         }
         _ => todo!("Can't handle porojection {place_elem:?} in body"),
     }

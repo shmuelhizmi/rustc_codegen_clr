@@ -207,3 +207,18 @@ impl<'tcx> PlaceTy<'tcx> {
         }
     }
 }
+/// The address of the part of an array that starts `from` elements in: `array` is the address of the array, and
+/// `part` is the type of the part, itself an array of `element`s.
+pub(crate) fn array_part_address<'tcx>(
+    ctx: &mut MethodCompileCtx<'tcx, '_>,
+    element: Ty<'tcx>,
+    part: Ty<'tcx>,
+    (array, from): (Interned<cilly::v2::CILNode>, u64),
+) -> Interned<cilly::v2::CILNode> {
+    let element = ctx.monomorphize(element);
+    let element = ctx.type_from_cache(element);
+    let part = ctx.type_from_cache(part);
+    let first = ctx.cast_ptr(array, element);
+    let first = ctx.offset(first, cilly::Const::USize(from), element);
+    ctx.cast_ptr(first, part)
+}

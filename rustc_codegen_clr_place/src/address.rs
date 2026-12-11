@@ -230,6 +230,19 @@ pub fn place_elem_address<'tcx>(
             }
         }
         PlaceElem::Subslice { from, to, from_end } => {
+            let curr_ty = curr_type.as_ty().expect("Can't index into an enum!");
+            if let TyKind::Array(element, _) = curr_ty.kind() {
+                assert!(!from_end, "a part of an array is counted from its start");
+                let part = Ty::new_array(ctx.tcx(), *element, to - from);
+                let addr_calc = cilly::v2::CILNode::from_v1(&addr_calc, ctx);
+                let addr_calc = ctx.alloc_node(addr_calc);
+                return V1Node::V2(super::array_part_address(
+                    ctx,
+                    *element,
+                    part,
+                    (addr_calc, *from),
+                ));
+            }
             let elem_type = curr_type
                 .as_ty()
                 .expect("Can't index into an enum!")

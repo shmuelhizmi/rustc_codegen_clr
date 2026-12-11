@@ -135,7 +135,6 @@ pub fn place_elem_set<'a>(
                 .as_ty()
                 .expect("INVALID PLACE: Indexing into enum variant???");
             let index = V1Node::V2(ctx.alloc_node(*offset));
-            assert!(!from_end, "Indexing slice form end");
 
             match curr_ty.kind() {
                 TyKind::Slice(inner) => {
@@ -163,6 +162,15 @@ pub fn place_elem_set<'a>(
                         MethodKind::Static,
                         vec![].into(),
                     );
+                    // Counted from the end, the offset is taken from the length of the slice.
+                    let index = if *from_end {
+                        V1Node::Sub(
+                            Box::new(ld_field!(addr_calc.clone(), ctx.alloc_field(metadata))),
+                            Box::new(conv_usize!(index)),
+                        )
+                    } else {
+                        index
+                    };
                     let addr = ld_field!(addr_calc.clone(), ctx.alloc_field(desc))
                         .cast_ptr(ctx.nptr(inner_type))
                         + call!(
