@@ -141,13 +141,11 @@ pub(crate) struct Unit {
 
 /// An assembly for one unit named `name`, with nothing in it yet.
 fn empty_unit(tcx: TyCtxt<'_>, name: &str) -> Assembly {
-    use std::hash::{Hash, Hasher};
     let mut asm = Assembly::default();
     // The statics an assembly names by its own numbers are told apart from every other unit's by the unit's name,
     // which no other unit of the program has.
-    let mut salt = rustc_data_structures::fx::FxHasher::default();
-    (tcx.stable_crate_id(rustc_span::def_id::LOCAL_CRATE).as_u64(), name).hash(&mut salt);
-    asm.set_crate_salt(salt.finish());
+    let crate_id = tcx.stable_crate_id(rustc_span::def_id::LOCAL_CRATE).as_u64();
+    asm.set_crate_salt(cilly::calculate_hash(&(crate_id, name)));
     let _ = cilly::utilis::get_environ(&mut asm);
     asm.set_unit();
     asm

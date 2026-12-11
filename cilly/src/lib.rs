@@ -2,16 +2,19 @@
 #![feature(iter_intersperse, pattern)]
 
 pub use crate::v2::*;
-use fxhash::FxHasher;
+
 
 pub type IString = Box<str>;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct AsmString(u64);
 
-pub fn calculate_hash<T: std::hash::Hash>(t: &T) -> u64 {
+/// The number a name is cut to where the whole name is too long to write, and what tells one unit's names from
+/// another's. Two different values must not share it, so it is not the fast hash of the hash maps: that one gave
+/// `syn::token::As` and `syn::token::If` the same number.
+pub fn calculate_hash<T: std::hash::Hash + ?Sized>(t: &T) -> u64 {
     use std::hash::Hasher;
-    let mut s = FxHasher::default();
+    let mut s = std::collections::hash_map::DefaultHasher::new();
     t.hash(&mut s);
     s.finish()
 }

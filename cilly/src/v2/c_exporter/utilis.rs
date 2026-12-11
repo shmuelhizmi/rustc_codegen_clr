@@ -2,7 +2,7 @@ use crate::utilis::encode;
 
 use super::super::{asm::MAIN_MODULE, method::LocalDef, Assembly, Float, Int, MethodRef, Type};
 
-use fxhash::{hash64, FxHashMap, FxHashSet, FxHasher};
+use fxhash::{FxHashMap, FxHashSet};
 
 /// Foreign functions whose declaration a system header of the C header gives and whose prototype from a Rust
 /// declaration does not agree with it: they are called under their own name, through the header's declaration.
@@ -203,7 +203,7 @@ pub(super) fn variable_name(name: &str) -> String {
         || HEADER_CALLED.contains(ident.as_str())
         || matches!(ident.as_str(), "socket" | "errno" | "stdin" | "stdout");
     if hides {
-        format!("i{}", encode(hash64(&ident)))
+        format!("i{}", encode(crate::calculate_hash(&ident)))
     } else {
         ident
     }
@@ -265,7 +265,7 @@ pub(super) fn shortened(ident: String) -> String {
         return ident;
     }
     let start: String = ident.chars().take(LONG_IDENT / 2).collect();
-    format!("{start}_{}", encode(hash64(&ident)))
+    format!("{start}_{}", encode(crate::calculate_hash(&ident)))
 }
 /// The C name of the class named `name`.
 pub(super) fn class_ident(name: &str) -> String {
@@ -312,7 +312,7 @@ pub(super) fn escape_ident(ident: &str) -> String {
         "int" | "default" | "float" | "double" | "long" | "short" | "register" | "stderr"
         | "environ" | "struct" | "union" | "linux" | "inline" | "asm" | "signed" | "unsigned"
         | "bool" | "char" | "case" | "switch" | "volatile" | "auto" | "void" | "unix" => {
-            format!("i{}", encode(hash64(&escaped)))
+            format!("i{}", encode(crate::calculate_hash(&escaped)))
         }
         _ => escaped,
     }

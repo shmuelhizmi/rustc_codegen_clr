@@ -1,6 +1,6 @@
 // This exporter is WIP.
 #![allow(dead_code, unused_imports, unused_variables, clippy::let_unit_value)]
-use fxhash::{hash64, FxHashSet, FxHasher};
+use fxhash::FxHashSet;
 use std::{collections::HashSet, io::Write, num::NonZero, path::Path};
 
 use crate::{

@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{config, utilis::assert_unique, IString};
 use crate::{utilis::encode, MethodImpl};
-use fxhash::{hash64, FxHashMap, FxHashSet};
+use fxhash::{FxHashMap, FxHashSet};
 
 use serde::{Deserialize, Serialize};
 use std::{any::type_name, ops::Index};
@@ -1644,7 +1644,7 @@ impl Assembly {
         self.strings.map_values(|string| {
             if string.len() > size_cap {
                 eprint!("shortening {string}");
-                *string = encode(hash64(string)).into();
+                *string = encode(crate::calculate_hash(string)).into();
                 eprintln!("to {string}");
             }
         })
