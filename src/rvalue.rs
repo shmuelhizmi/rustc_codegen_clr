@@ -290,30 +290,28 @@ pub fn handle_rvalue<'tcx>(
             let layout = ctx.layout_of(owner_ty);
             let target = ctx.type_from_cache(owner_ty.discriminant_ty(ctx.tcx()));
             let (disrc_type, _) = enum_tag_info(layout.layout, ctx);
+            // A type with one variant that can exist keeps no tag: the discriminant is the one that variant
+            // has, which is not always zero (`Result<!, E>` is always `Err`).
+            let only = match layout.layout.variants() {
+                rustc_abi::Variants::Single { index } => owner_ty
+                    .discriminant_for_variant(ctx.tcx(), *index)
+                    .map_or(0, |discr| discr.val),
+                _ => 0,
+            };
+            let only = |ctx: &mut MethodCompileCtx<'tcx, '_>| {
+                crate::casts::int_to_int(
+                    Type::Int(Int::U64),
+                    target,
+                    V1Node::V2(ctx.alloc_node(Const::U64(only as u64))),
+                    ctx,
+                )
+            };
             let Type::ClassRef(owner) = owner else {
-                eprintln!("Can't get the discirminant of type {owner_ty:?}, because it is a zst. Size:{} Discr type:{:?}",layout.layout.size.bytes(), owner_ty.discriminant_ty(ctx.tcx()));
-                return (
-                    vec![],
-                    crate::casts::int_to_int(
-                        Type::Int(Int::I32),
-                        target,
-                        V1Node::V2(ctx.alloc_node(0_i32)),
-                        ctx,
-                    ),
-                );
+                return (vec![], only(ctx));
             };
 
             if disrc_type == Type::Void {
-                // TODO: This always returns 0 if the discriminat type is `()` - this seems to work, but is incorrect. I should be finding the only inhabited variant instead.
-                (
-                    vec![],
-                    crate::casts::int_to_int(
-                        Type::Int(Int::I32),
-                        target,
-                        V1Node::V2(ctx.alloc_node(0_i32)),
-                        ctx,
-                    ),
-                )
+                (vec![], only(ctx))
             } else {
                 (
                     vec![],
