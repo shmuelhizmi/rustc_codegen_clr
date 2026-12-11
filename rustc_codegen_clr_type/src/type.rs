@@ -214,6 +214,12 @@ pub fn get_type<'tcx>(ty: Ty<'tcx>, ctx: &mut MethodCompileCtx<'tcx, '_>) -> Typ
                 if count == 1 {
                     return elem;
                 }
+                // The target is 64-bit, and its vectors have no word-sized elements of their own.
+                let elem = match elem {
+                    Type::Int(Int::USize) => Type::Int(Int::U64),
+                    Type::Int(Int::ISize) => Type::Int(Int::I64),
+                    elem => elem,
+                };
                 return Type::SIMDVector(SIMDVector::new(
                     elem.try_into().unwrap(),
                     count.try_into().unwrap(),

@@ -42,10 +42,9 @@ pub struct SIMDVector {
 impl SIMDVector {
     pub fn new(elem: SIMDElem, count: u8) -> Self {
         let res = Self { elem, count };
-        let bits = res.bits();
         assert!(
-            bits == 64 || bits == 128 || bits == 256 || bits == 512,
-            "A vec with {count} {elem:?} has the size of {bits}, which is not supported."
+            count.is_power_of_two() && count <= 64,
+            "A vector of {count} {elem:?} is not supported."
         );
         res
     }

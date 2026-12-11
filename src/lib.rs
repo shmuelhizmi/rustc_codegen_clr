@@ -176,6 +176,12 @@ impl CodegenBackend for MyBackend {
     fn target_cpu(&self, sess: &Session) -> String {
         sess.target.cpu.to_string()
     }
+    /// rustc checks each function it instantiates: one that takes or returns a vector by value has to have the
+    /// target feature whose registers hold the vector. This backend passes a vector as it passes a struct, in
+    /// no vector register, and names no vector feature (`target_config`), so the check has nothing to guard.
+    fn provide(&self, providers: &mut rustc_middle::util::Providers) {
+        providers.queries.check_mono_item = |_, _| {};
+    }
     /// Compiles a crate, and returns its in-memory representaion as a .NET assembly.
     fn codegen_crate<'a>(&self, tcx: TyCtxt<'_>) -> Box<dyn Any> {
         let cgus = tcx.collect_and_partition_mono_items(());
@@ -246,9 +252,10 @@ impl CodegenBackend for MyBackend {
         use rustc_span::sym;
         // FIXME return the actually used target features. this is necessary for #[cfg(target_feature)]
         let target_features = match sess.target.arch {
-            // x86_64 mandates SSE2 support and rustc requires the x87 feature to be enabled
+            // No vector feature is named, so a crate that asks takes its plain code: that is what a C compiler
+            // makes fast, and vector intrinsics are run one element at a time here.
             Arch::X86_64 if sess.target.os != Os::None => {
-                vec![sym::fxsr, sym::sse, rustc_span::Symbol::intern("x87")]
+                vec![sym::fxsr, rustc_span::Symbol::intern("x87")]
             }
             Arch::AArch64 => match &sess.target.os {
                 Os::None => vec![],

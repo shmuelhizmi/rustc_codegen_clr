@@ -73,7 +73,7 @@ pub fn finish(asm: &mut Assembly) {
     super::ovf_check_tuple(asm, &mut overrides);
     super::uninit_val(asm, &mut overrides);
     super::math::bitreverse(asm, &mut overrides);
-    super::simd::fallback_simd(asm, &mut overrides);
+    super::simd::elementwise(asm, &mut overrides);
     // A builtin may call another, which the second pass generates.
     let (externs, modifies_errno) = (FxHashMap::default(), FxHashSet::default());
     asm.patch_missing_methods(&externs, &modifies_errno, &overrides);

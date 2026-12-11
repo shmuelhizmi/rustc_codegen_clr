@@ -51,7 +51,17 @@ static HEADER_DEFINED: std::sync::LazyLock<FxHashSet<&'static str>> = std::sync:
         // The name before the last parameter list opened outside of every body, and where that list closed.
         let mut candidate: Option<(&'static str, usize)> = None;
         let (mut braces, mut parens) = (0_usize, 0_usize);
+        // A preprocessor line, with the lines that continue it, defines no function by itself.
+        let mut directive = header.trim_start().starts_with('#');
         for (at, c) in header.char_indices() {
+            if c == '\n' {
+                let continued = directive && header[..at].ends_with('\\');
+                let next = header[at + 1..].trim_start_matches([' ', '\t']);
+                directive = continued || next.starts_with('#');
+            }
+            if directive {
+                continue;
+            }
             match c {
                 '(' => {
                     if braces == 0 && parens == 0 {
@@ -86,8 +96,9 @@ static HEADER_DEFINED: std::sync::LazyLock<FxHashSet<&'static str>> = std::sync:
     names
 });
 /// Whether a foreign function of this name is called under its own name, with no declaration from the program.
-pub(super) fn is_header_declared(name: &str) -> bool {
-    SYSTEM_DECLARED.contains(&name) || HEADER_DEFINED.contains(name)
+pub(crate) fn is_header_declared(name: &str) -> bool {
+    // The header makes its vector functions with macros, one for each element type.
+    SYSTEM_DECLARED.contains(&name) || HEADER_DEFINED.contains(name) || name.starts_with("rcl_simd_")
 }
 /// The names of the foreign functions the program declares itself. Their C names carry `EXTERN_PREFIX`, so a
 /// prototype made from a Rust declaration never meets the one a system header gives the same function.
@@ -240,6 +251,7 @@ pub(super) fn mref_to_name(mref: &MethodRef, asm: &Assembly) -> String {
             .stack_inputs(asm)
             .iter()
             .any(|tpe| matches!(tpe, Type::SIMDVector(_)))
+        || mname.starts_with("simd_")
         || mname == "transmute"
         || mname == "create_slice"
         || mname == "unaligned_read"

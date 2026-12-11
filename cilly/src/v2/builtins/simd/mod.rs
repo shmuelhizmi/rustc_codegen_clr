@@ -222,4 +222,5 @@ pub fn simd(asm: &mut Assembly, patcher: &mut MissingMethodPatcher) {
     simd_mul(asm, patcher);
     simd_div(asm, patcher);
 }
-pub use binop::fallback_simd;
+mod elementwise;
+pub use elementwise::{elementwise, is_supported};

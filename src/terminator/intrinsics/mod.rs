@@ -28,6 +28,7 @@ mod floats;
 mod interop;
 mod ints;
 mod saturating;
+mod simd;
 mod type_info;
 mod utilis;
 use floats::{fmaf32, fmaf64, powf32, powf64, powif32, powif64, roundf32, roundf64};
@@ -103,6 +104,9 @@ pub fn handle_intrinsic<'tcx>(
     span: rustc_span::Span,
     ctx: &mut MethodCompileCtx<'tcx, '_>,
 ) -> Vec<V1Root> {
+    if *crate::config::C_MODE && cilly::builtins::simd::is_supported(fn_name) {
+        return vec![simd::call(fn_name, args, destination, ctx)];
+    }
     match fn_name {
         "arith_offset" => vec![arith_offset(args, destination, call_instance, ctx)],
         "breakpoint" => vec![breakpoint(args)],

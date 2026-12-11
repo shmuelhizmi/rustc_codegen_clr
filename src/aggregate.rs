@@ -271,6 +271,23 @@ fn aggregate_adt<'tcx>(
     active_field: Option<FieldIdx>,
 ) -> (Vec<V1Root>, V1Node) {
     let adt_type = ctx.monomorphize(adt_type);
+    if adt.repr().simd() {
+        // A vector is made from the array of its elements, and lies in memory as that array does.
+        let (_, elements) = fields
+            .into_iter()
+            .next()
+            .expect("a vector is made from one array");
+        let array = adt.all_fields().next().expect("a vector has one field");
+        let array = ctx.monomorphize(array.ty(ctx.tcx(), subst).skip_norm_wip());
+        let array = ctx.type_from_cache(array);
+        let address = place_address(target_location, ctx).cast_ptr(ctx.nptr(array));
+        let store = V1Root::STObj {
+            tpe: Box::new(array),
+            addr_calc: Box::new(address),
+            value_calc: Box::new(elements),
+        };
+        return (vec![store], place_get(target_location, ctx));
+    }
     let adt_type_ref = get_type(adt_type, ctx)
         .as_class_ref()
         .unwrap_or_else(|| panic!("Type {adt_type:?} is not a valuetype."));

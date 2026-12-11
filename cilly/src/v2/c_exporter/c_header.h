@@ -874,6 +874,381 @@ TYPEDEF_SIMDVECS_TYPE(uint64_t, u64)
 TYPEDEF_SIMDVECS_TYPE(float, f32)
 TYPEDEF_SIMDVECS_TYPE(double, f64)
 
+/* Vector operations. A vector is a struct that holds its elements, and every operation is a loop over them.
+   Each function takes the address its result goes to and the address of each operand, whether a vector or a
+   scalar, then `n`, the element count of the first operand, and `m`, that of the result. */
+#define RCL_SIMD_SIGNED(T) ((T)-1 < (T)0)
+#define RCL_SIMD_BITS(T) (sizeof(T) * 8)
+#define RCL_SIMD_MAX(T) (RCL_SIMD_SIGNED(T) ? (T)(((uint64_t)1 << (RCL_SIMD_BITS(T) - 1)) - 1) : (T)~(T)0)
+#define RCL_SIMD_MIN(T) (RCL_SIMD_SIGNED(T) ? (T)((uint64_t)1 << (RCL_SIMD_BITS(T) - 1)) : (T)0)
+static inline int64_t rcl_simd_saturate_signed(int64_t x, int64_t y, int subtract, unsigned bits) {
+    int64_t max = (int64_t)(((uint64_t)1 << (bits - 1)) - 1), min = -max - 1;
+    int64_t r = (int64_t)(subtract ? (uint64_t)x - (uint64_t)y : (uint64_t)x + (uint64_t)y);
+    /* Only 64-bit elements can leave the 64 bits the sum is computed in. */
+    if (subtract ? ((x ^ y) & (x ^ r)) < 0 : ((x ^ r) & (y ^ r)) < 0) return x < 0 ? min : max;
+    return r < min ? min : r > max ? max : r;
+}
+static inline uint64_t rcl_simd_saturate_unsigned(uint64_t x, uint64_t y, int subtract, unsigned bits) {
+    uint64_t max = bits == 64 ? ~(uint64_t)0 : ((uint64_t)1 << bits) - 1;
+    if (subtract) return x < y ? 0 : x - y;
+    return x + y < x || x + y > max ? max : x + y;
+}
+#define RCL_SIMD_SATURATE(T, SUBTRACT) (RCL_SIMD_SIGNED(T) \
+    ? (T)rcl_simd_saturate_signed((int64_t)x, (int64_t)y, SUBTRACT, RCL_SIMD_BITS(T)) \
+    : (T)rcl_simd_saturate_unsigned((uint64_t)x, (uint64_t)y, SUBTRACT, RCL_SIMD_BITS(T)))
+static inline uint64_t rcl_simd_bswap(uint64_t v, unsigned bits) {
+    uint64_t r = 0;
+    for (unsigned i = 0; i < bits; i += 8) r |= ((v >> i) & 0xff) << (bits - 8 - i);
+    return r;
+}
+static inline uint64_t rcl_simd_bitreverse(uint64_t v, unsigned bits) {
+    uint64_t r = 0;
+    for (unsigned i = 0; i < bits; i++) r |= ((v >> i) & 1) << (bits - 1 - i);
+    return r;
+}
+static inline uint64_t rcl_simd_ctlz(uint64_t v, unsigned bits) {
+    unsigned zeros = 0;
+    while (zeros < bits && !((v >> (bits - 1 - zeros)) & 1)) zeros++;
+    return zeros;
+}
+static inline uint64_t rcl_simd_cttz(uint64_t v, unsigned bits) {
+    unsigned zeros = 0;
+    while (zeros < bits && !((v >> zeros) & 1)) zeros++;
+    return zeros;
+}
+static inline uint64_t rcl_simd_ctpop(uint64_t v, unsigned bits) {
+    unsigned ones = 0;
+    for (unsigned i = 0; i < bits; i++) ones += (v >> i) & 1;
+    return ones;
+}
+/* A float as the integer `T`, the way Rust's `as` converts it: out of range is the nearest bound, NaN is zero. */
+#define RCL_SIMD_FLOAT_TO_INT(T) (x != x ? (T)0 : x <= (double)RCL_SIMD_MIN(T) ? RCL_SIMD_MIN(T) : x >= (double)RCL_SIMD_MAX(T) ? RCL_SIMD_MAX(T) : (T)x)
+#define RCL_SIMD_UNARY(NAME, T, R, EXPR) \
+    static inline void rcl_simd_##NAME(void *res, void *a, uintptr_t n, uintptr_t m) { \
+        (void)m; \
+        for (uintptr_t i = 0; i < n; i++) { T x = ((T *)a)[i]; ((R *)res)[i] = (R)(EXPR); } \
+    }
+#define RCL_SIMD_BINARY(NAME, T, R, EXPR) \
+    static inline void rcl_simd_##NAME(void *res, void *a, void *b, uintptr_t n, uintptr_t m) { \
+        (void)m; \
+        for (uintptr_t i = 0; i < n; i++) { T x = ((T *)a)[i]; T y = ((T *)b)[i]; ((R *)res)[i] = (R)(EXPR); } \
+    }
+/* A reduction folds the elements into one value, `x`; an ordered one starts from a given value. */
+#define RCL_SIMD_REDUCE(NAME, T, EXPR) \
+    static inline void rcl_simd_reduce_##NAME(void *res, void *a, uintptr_t n, uintptr_t m) { \
+        (void)m; \
+        T x = ((T *)a)[0]; \
+        for (uintptr_t i = 1; i < n; i++) { T y = ((T *)a)[i]; x = (T)(EXPR); } \
+        *(T *)res = x; \
+    }
+#define RCL_SIMD_REDUCE_ORDERED(NAME, T, EXPR) \
+    static inline void rcl_simd_reduce_##NAME(void *res, void *a, void *start, uintptr_t n, uintptr_t m) { \
+        (void)m; \
+        T x = *(T *)start; \
+        for (uintptr_t i = 0; i < n; i++) { T y = ((T *)a)[i]; x = (T)(EXPR); } \
+        *(T *)res = x; \
+    }
+/* What every element type has. `M` is the signed integer of the element's width, which a comparison fills with
+   ones or zeros. A mask given as bits has the bit of element `i` at bit `i % 8` of byte `i / 8`. */
+#define RCL_SIMD_ANY(N, T, M) \
+    RCL_SIMD_BINARY(eq_##N, T, M, -(M)(x == y)) \
+    RCL_SIMD_BINARY(ne_##N, T, M, -(M)(x != y)) \
+    RCL_SIMD_BINARY(lt_##N, T, M, -(M)(x < y)) \
+    RCL_SIMD_BINARY(le_##N, T, M, -(M)(x <= y)) \
+    RCL_SIMD_BINARY(gt_##N, T, M, -(M)(x > y)) \
+    RCL_SIMD_BINARY(ge_##N, T, M, -(M)(x >= y)) \
+    static inline void rcl_simd_splat_##N(void *res, void *val, uintptr_t n, uintptr_t m) { \
+        (void)n; \
+        for (uintptr_t i = 0; i < m; i++) ((T *)res)[i] = *(T *)val; \
+    } \
+    static inline void rcl_simd_extract_##N(void *res, void *a, void *idx, uintptr_t n, uintptr_t m) { \
+        (void)n; (void)m; \
+        *(T *)res = ((T *)a)[*(uint32_t *)idx]; \
+    } \
+    static inline void rcl_simd_insert_##N(void *res, void *a, void *idx, void *val, uintptr_t n, uintptr_t m) { \
+        (void)m; \
+        for (uintptr_t i = 0; i < n; i++) ((T *)res)[i] = ((T *)a)[i]; \
+        ((T *)res)[*(uint32_t *)idx] = *(T *)val; \
+    } \
+    static inline void rcl_simd_shuffle_##N(void *res, void *a, void *b, void *idx, uintptr_t n, uintptr_t m) { \
+        for (uintptr_t i = 0; i < m; i++) { \
+            uint32_t at = ((uint32_t *)idx)[i]; \
+            ((T *)res)[i] = at < n ? ((T *)a)[at] : ((T *)b)[at - n]; \
+        } \
+    } \
+    static inline void rcl_simd_select_bitmask_##N(void *res, void *bits, void *a, void *b, uintptr_t n, uintptr_t m) { \
+        (void)n; \
+        for (uintptr_t i = 0; i < m; i++) \
+            ((T *)res)[i] = (((uint8_t *)bits)[i / 8] >> (i % 8)) & 1 ? ((T *)a)[i] : ((T *)b)[i]; \
+    }
+#define RCL_SIMD_INT(N, T, U, M) \
+    RCL_SIMD_ANY(N, T, M) \
+    RCL_SIMD_BINARY(add_##N, T, T, (uint64_t)x + (uint64_t)y) \
+    RCL_SIMD_BINARY(sub_##N, T, T, (uint64_t)x - (uint64_t)y) \
+    RCL_SIMD_BINARY(mul_##N, T, T, (uint64_t)x * (uint64_t)y) \
+    RCL_SIMD_BINARY(div_##N, T, T, x / y) \
+    RCL_SIMD_BINARY(rem_##N, T, T, x % y) \
+    RCL_SIMD_BINARY(and_##N, T, T, x & y) \
+    RCL_SIMD_BINARY(or_##N, T, T, x | y) \
+    RCL_SIMD_BINARY(xor_##N, T, T, x ^ y) \
+    RCL_SIMD_BINARY(shl_##N, T, T, (uint64_t)x << ((uint64_t)y & (RCL_SIMD_BITS(T) - 1))) \
+    RCL_SIMD_BINARY(shr_##N, T, T, x >> ((uint64_t)y & (RCL_SIMD_BITS(T) - 1))) \
+    RCL_SIMD_BINARY(saturating_add_##N, T, T, RCL_SIMD_SATURATE(T, 0)) \
+    RCL_SIMD_BINARY(saturating_sub_##N, T, T, RCL_SIMD_SATURATE(T, 1)) \
+    RCL_SIMD_UNARY(neg_##N, T, T, 0 - (uint64_t)x) \
+    RCL_SIMD_UNARY(bswap_##N, T, T, rcl_simd_bswap((U)x, RCL_SIMD_BITS(T))) \
+    RCL_SIMD_UNARY(bitreverse_##N, T, T, rcl_simd_bitreverse((U)x, RCL_SIMD_BITS(T))) \
+    RCL_SIMD_UNARY(ctlz_##N, T, T, rcl_simd_ctlz((U)x, RCL_SIMD_BITS(T))) \
+    RCL_SIMD_UNARY(cttz_##N, T, T, rcl_simd_cttz((U)x, RCL_SIMD_BITS(T))) \
+    RCL_SIMD_UNARY(ctpop_##N, T, T, rcl_simd_ctpop((U)x, RCL_SIMD_BITS(T))) \
+    RCL_SIMD_REDUCE(add_##N, T, (uint64_t)x + (uint64_t)y) \
+    RCL_SIMD_REDUCE(mul_##N, T, (uint64_t)x * (uint64_t)y) \
+    RCL_SIMD_REDUCE(and_##N, T, x & y) \
+    RCL_SIMD_REDUCE(or_##N, T, x | y) \
+    RCL_SIMD_REDUCE(xor_##N, T, x ^ y) \
+    RCL_SIMD_REDUCE(min_##N, T, y < x ? y : x) \
+    RCL_SIMD_REDUCE(max_##N, T, y > x ? y : x) \
+    RCL_SIMD_REDUCE_ORDERED(add_ordered_##N, T, (uint64_t)x + (uint64_t)y) \
+    RCL_SIMD_REDUCE_ORDERED(mul_ordered_##N, T, (uint64_t)x * (uint64_t)y) \
+    /* The mask of a vector: the top bit of each element. */ \
+    static inline void rcl_simd_bitmask_##N(void *res, void *a, uintptr_t n, uintptr_t m) { \
+        (void)m; \
+        memset(res, 0, (n + 7) / 8); \
+        for (uintptr_t i = 0; i < n; i++) \
+            ((uint8_t *)res)[i / 8] |= (uint8_t)((((U)((T *)a)[i] >> (RCL_SIMD_BITS(T) - 1)) & 1) << (i % 8)); \
+    } \
+    static inline void rcl_simd_reduce_any_##N(void *res, void *a, uintptr_t n, uintptr_t m) { \
+        (void)m; \
+        uint8_t any = 0; \
+        for (uintptr_t i = 0; i < n; i++) any |= ((T *)a)[i] != 0; \
+        *(uint8_t *)res = any; \
+    } \
+    static inline void rcl_simd_reduce_all_##N(void *res, void *a, uintptr_t n, uintptr_t m) { \
+        (void)m; \
+        uint8_t all = 1; \
+        for (uintptr_t i = 0; i < n; i++) all &= ((T *)a)[i] != 0; \
+        *(uint8_t *)res = all; \
+    } \
+    RCL_SIMD_CASTS(N, T, x, x, x, x, x, x, x, x)
+/* `F` completes the name of the C library's function for the float type: `sqrtf`, `sqrt`. */
+#define RCL_SIMD_FLOAT(N, T, M, F) \
+    RCL_SIMD_ANY(N, T, M) \
+    RCL_SIMD_BINARY(add_##N, T, T, x + y) \
+    RCL_SIMD_BINARY(sub_##N, T, T, x - y) \
+    RCL_SIMD_BINARY(mul_##N, T, T, x * y) \
+    RCL_SIMD_BINARY(div_##N, T, T, x / y) \
+    RCL_SIMD_BINARY(rem_##N, T, T, fmod##F(x, y)) \
+    RCL_SIMD_BINARY(minimum_number_##N, T, T, fmin##F(x, y)) \
+    RCL_SIMD_BINARY(maximum_number_##N, T, T, fmax##F(x, y)) \
+    RCL_SIMD_UNARY(neg_##N, T, T, -x) \
+    RCL_SIMD_UNARY(fabs_##N, T, T, fabs##F(x)) \
+    RCL_SIMD_UNARY(fsqrt_##N, T, T, sqrt##F(x)) \
+    RCL_SIMD_UNARY(ceil_##N, T, T, ceil##F(x)) \
+    RCL_SIMD_UNARY(floor_##N, T, T, floor##F(x)) \
+    RCL_SIMD_UNARY(round_##N, T, T, round##F(x)) \
+    RCL_SIMD_UNARY(trunc_##N, T, T, trunc##F(x)) \
+    RCL_SIMD_UNARY(round_ties_even_##N, T, T, rint##F(x)) \
+    RCL_SIMD_UNARY(fsin_##N, T, T, sin##F(x)) \
+    RCL_SIMD_UNARY(fcos_##N, T, T, cos##F(x)) \
+    RCL_SIMD_UNARY(fexp_##N, T, T, exp##F(x)) \
+    RCL_SIMD_UNARY(fexp2_##N, T, T, exp2##F(x)) \
+    RCL_SIMD_UNARY(flog_##N, T, T, log##F(x)) \
+    RCL_SIMD_UNARY(flog2_##N, T, T, log2##F(x)) \
+    RCL_SIMD_UNARY(flog10_##N, T, T, log10##F(x)) \
+    RCL_SIMD_REDUCE(add_##N, T, x + y) \
+    RCL_SIMD_REDUCE(mul_##N, T, x * y) \
+    RCL_SIMD_REDUCE(min_##N, T, fmin##F(x, y)) \
+    RCL_SIMD_REDUCE(max_##N, T, fmax##F(x, y)) \
+    RCL_SIMD_REDUCE_ORDERED(add_ordered_##N, T, x + y) \
+    RCL_SIMD_REDUCE_ORDERED(mul_ordered_##N, T, x * y) \
+    static inline void rcl_simd_fma_##N(void *res, void *a, void *b, void *c, uintptr_t n, uintptr_t m) { \
+        (void)m; \
+        for (uintptr_t i = 0; i < n; i++) ((T *)res)[i] = fma##F(((T *)a)[i], ((T *)b)[i], ((T *)c)[i]); \
+    } \
+    RCL_SIMD_CASTS(N, T, RCL_SIMD_FLOAT_TO_INT(int8_t), RCL_SIMD_FLOAT_TO_INT(int16_t), \
+        RCL_SIMD_FLOAT_TO_INT(int32_t), RCL_SIMD_FLOAT_TO_INT(int64_t), RCL_SIMD_FLOAT_TO_INT(uint8_t), \
+        RCL_SIMD_FLOAT_TO_INT(uint16_t), RCL_SIMD_FLOAT_TO_INT(uint32_t), RCL_SIMD_FLOAT_TO_INT(uint64_t))
+/* The conversions of one element type to every element type; the eight expressions give the integers. */
+#define RCL_SIMD_CASTS(N, T, I8, I16, I32, I64, U8, U16, U32, U64) \
+    RCL_SIMD_UNARY(cast_##N##_i8, T, int8_t, I8) \
+    RCL_SIMD_UNARY(cast_##N##_i16, T, int16_t, I16) \
+    RCL_SIMD_UNARY(cast_##N##_i32, T, int32_t, I32) \
+    RCL_SIMD_UNARY(cast_##N##_i64, T, int64_t, I64) \
+    RCL_SIMD_UNARY(cast_##N##_u8, T, uint8_t, U8) \
+    RCL_SIMD_UNARY(cast_##N##_u16, T, uint16_t, U16) \
+    RCL_SIMD_UNARY(cast_##N##_u32, T, uint32_t, U32) \
+    RCL_SIMD_UNARY(cast_##N##_u64, T, uint64_t, U64) \
+    RCL_SIMD_UNARY(cast_##N##_f32, T, float, x) \
+    RCL_SIMD_UNARY(cast_##N##_f64, T, double, x)
+RCL_SIMD_INT(i8, int8_t, uint8_t, int8_t)
+RCL_SIMD_INT(i16, int16_t, uint16_t, int16_t)
+RCL_SIMD_INT(i32, int32_t, uint32_t, int32_t)
+RCL_SIMD_INT(i64, int64_t, uint64_t, int64_t)
+RCL_SIMD_INT(u8, uint8_t, uint8_t, int8_t)
+RCL_SIMD_INT(u16, uint16_t, uint16_t, int16_t)
+RCL_SIMD_INT(u32, uint32_t, uint32_t, int32_t)
+RCL_SIMD_INT(u64, uint64_t, uint64_t, int64_t)
+RCL_SIMD_FLOAT(f32, float, int32_t, f)
+RCL_SIMD_FLOAT(f64, double, int64_t, )
+
+/* The x86 instructions LLVM has intrinsics of its own for, under LLVM's names. A scalar form (`ss`, `sd`) works
+   on the first element and copies the others from its first operand. */
+static inline void rcl_llvm_x86_sse_sfence(void) {}
+static inline void rcl_llvm_x86_sse2_lfence(void) {}
+static inline void rcl_llvm_x86_sse2_mfence(void) {}
+/* The eight comparisons of `cmpps`; the last four are the first four negated, so they hold for a NaN. */
+static inline int rcl_x86_cmp(double x, double y, int predicate) {
+    switch (predicate & 7) {
+    case 0: return x == y;
+    case 1: return x < y;
+    case 2: return x <= y;
+    case 3: return x != x || y != y;
+    case 4: return !(x == y);
+    case 5: return !(x < y);
+    case 6: return !(x <= y);
+    default: return x == x && y == y;
+    }
+}
+/* A float as an integer the way the instructions convert it: what does not fit, and NaN, is the lowest integer. */
+static inline int32_t rcl_x86_i32(double x, int truncate) {
+    double r = truncate ? trunc(x) : rint(x);
+    return r >= -2147483648.0 && r < 2147483648.0 ? (int32_t)r : INT32_MIN;
+}
+static inline int64_t rcl_x86_i64(double x, int truncate) {
+    double r = truncate ? trunc(x) : rint(x);
+    return r >= -9223372036854775808.0 && r < 9223372036854775808.0 ? (int64_t)r : INT64_MIN;
+}
+#define RCL_X86_UNARY(PACKED, SCALAR, T, EXPR) \
+    static inline void rcl_simd_x86_##PACKED(void *res, void *a, uintptr_t n, uintptr_t m) { \
+        (void)m; \
+        for (uintptr_t i = 0; i < n; i++) { T x = ((T *)a)[i]; ((T *)res)[i] = (T)(EXPR); } \
+    } \
+    static inline void rcl_simd_x86_##SCALAR(void *res, void *a, uintptr_t n, uintptr_t m) { \
+        (void)m; \
+        T x = ((T *)a)[0]; \
+        memcpy(res, a, n * sizeof(T)); \
+        ((T *)res)[0] = (T)(EXPR); \
+    }
+#define RCL_X86_BINARY(PACKED, SCALAR, T, EXPR) \
+    static inline void rcl_simd_x86_##PACKED(void *res, void *a, void *b, uintptr_t n, uintptr_t m) { \
+        (void)m; \
+        for (uintptr_t i = 0; i < n; i++) { T x = ((T *)a)[i]; T y = ((T *)b)[i]; ((T *)res)[i] = (T)(EXPR); } \
+    } \
+    static inline void rcl_simd_x86_##SCALAR(void *res, void *a, void *b, uintptr_t n, uintptr_t m) { \
+        (void)m; \
+        T x = ((T *)a)[0]; T y = ((T *)b)[0]; \
+        memcpy(res, a, n * sizeof(T)); \
+        ((T *)res)[0] = (T)(EXPR); \
+    }
+#define RCL_X86_ORDER(NAME, T, OP) \
+    static inline void rcl_simd_x86_##NAME(void *res, void *a, void *b, uintptr_t n, uintptr_t m) { \
+        (void)n; (void)m; \
+        *(int32_t *)res = ((T *)a)[0] OP ((T *)b)[0]; \
+    }
+#define RCL_X86_TO_INT(NAME, T, R, CONVERT, TRUNCATE) \
+    static inline void rcl_simd_x86_##NAME(void *res, void *a, uintptr_t n, uintptr_t m) { \
+        (void)n; (void)m; \
+        *(R *)res = CONVERT(((T *)a)[0], TRUNCATE); \
+    }
+/* `P` is the instruction set, `V` and `S` end the names of its packed and scalar forms, `M` is the integer a
+   comparison fills. */
+#define RCL_X86_FLOAT(P, V, S, T, M) \
+    static inline void rcl_simd_x86_##P##_cmp_##V(void *res, void *a, void *b, void *imm, uintptr_t n, uintptr_t m) { \
+        (void)m; \
+        for (uintptr_t i = 0; i < n; i++) \
+            ((M *)res)[i] = -(M)rcl_x86_cmp(((T *)a)[i], ((T *)b)[i], *(int8_t *)imm); \
+    } \
+    static inline void rcl_simd_x86_##P##_cmp_##S(void *res, void *a, void *b, void *imm, uintptr_t n, uintptr_t m) { \
+        (void)m; \
+        M first = -(M)rcl_x86_cmp(((T *)a)[0], ((T *)b)[0], *(int8_t *)imm); \
+        memcpy(res, a, n * sizeof(T)); \
+        ((M *)res)[0] = first; \
+    } \
+    /* Of a NaN and a number, both give their second operand. */ \
+    RCL_X86_BINARY(P##_max_##V, P##_max_##S, T, x > y ? x : y) \
+    RCL_X86_BINARY(P##_min_##V, P##_min_##S, T, x < y ? x : y) \
+    RCL_X86_ORDER(P##_comieq_##S, T, ==) \
+    RCL_X86_ORDER(P##_comilt_##S, T, <) \
+    RCL_X86_ORDER(P##_comile_##S, T, <=) \
+    RCL_X86_ORDER(P##_comigt_##S, T, >) \
+    RCL_X86_ORDER(P##_comige_##S, T, >=) \
+    RCL_X86_ORDER(P##_comineq_##S, T, !=) \
+    RCL_X86_ORDER(P##_ucomieq_##S, T, ==) \
+    RCL_X86_ORDER(P##_ucomilt_##S, T, <) \
+    RCL_X86_ORDER(P##_ucomile_##S, T, <=) \
+    RCL_X86_ORDER(P##_ucomigt_##S, T, >) \
+    RCL_X86_ORDER(P##_ucomige_##S, T, >=) \
+    RCL_X86_ORDER(P##_ucomineq_##S, T, !=) \
+    RCL_X86_TO_INT(P##_cvt##S##2si, T, int32_t, rcl_x86_i32, 0) \
+    RCL_X86_TO_INT(P##_cvtt##S##2si, T, int32_t, rcl_x86_i32, 1) \
+    RCL_X86_TO_INT(P##_cvt##S##2si64, T, int64_t, rcl_x86_i64, 0) \
+    RCL_X86_TO_INT(P##_cvtt##S##2si64, T, int64_t, rcl_x86_i64, 1)
+RCL_X86_FLOAT(sse, ps, ss, float, int32_t)
+RCL_X86_FLOAT(sse2, pd, sd, double, int64_t)
+/* The instructions give approximations; these are the exact values. */
+RCL_X86_UNARY(sse_rcp_ps, sse_rcp_ss, float, 1.0f / x)
+RCL_X86_UNARY(sse_rsqrt_ps, sse_rsqrt_ss, float, 1.0f / sqrtf(x))
+/* Floats to 32-bit integers; the two elements two doubles do not fill are zero. */
+#define RCL_X86_TO_INTS(NAME, T, TRUNCATE) \
+    static inline void rcl_simd_x86_##NAME(void *res, void *a, uintptr_t n, uintptr_t m) { \
+        for (uintptr_t i = 0; i < m; i++) ((int32_t *)res)[i] = i < n ? rcl_x86_i32(((T *)a)[i], TRUNCATE) : 0; \
+    }
+RCL_X86_TO_INTS(sse2_cvtps2dq, float, 0)
+RCL_X86_TO_INTS(sse2_cvttps2dq, float, 1)
+RCL_X86_TO_INTS(sse2_cvtpd2dq, double, 0)
+RCL_X86_TO_INTS(sse2_cvttpd2dq, double, 1)
+static inline void rcl_simd_x86_sse2_cvtsd2ss(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
+    (void)m;
+    float first = (float)*(double *)b;
+    memcpy(res, a, n * sizeof(float));
+    *(float *)res = first;
+}
+/* Each element narrowed to half its width, held to the range of the narrow type: those of `a`, then those of `b`. */
+#define RCL_X86_PACK(NAME, T, R, MIN, MAX) \
+    static inline void rcl_simd_x86_##NAME(void *res, void *a, void *b, uintptr_t n, uintptr_t m) { \
+        (void)m; \
+        for (uintptr_t i = 0; i < n; i++) { \
+            T x = ((T *)a)[i]; T y = ((T *)b)[i]; \
+            ((R *)res)[i] = (R)(x < MIN ? MIN : x > MAX ? MAX : x); \
+            ((R *)res)[n + i] = (R)(y < MIN ? MIN : y > MAX ? MAX : y); \
+        } \
+    }
+RCL_X86_PACK(sse2_packsswb_128, int16_t, int8_t, -128, 127)
+RCL_X86_PACK(sse2_packssdw_128, int32_t, int16_t, -32768, 32767)
+RCL_X86_PACK(sse2_packuswb_128, int16_t, uint8_t, 0, 255)
+static inline void rcl_simd_x86_sse2_pmadd_wd(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
+    (void)n;
+    int16_t *x = (int16_t *)a, *y = (int16_t *)b;
+    for (uintptr_t i = 0; i < m; i++)
+        ((int32_t *)res)[i] = (int32_t)((uint32_t)(x[2 * i] * y[2 * i]) + (uint32_t)(x[2 * i + 1] * y[2 * i + 1]));
+}
+static inline void rcl_simd_x86_sse2_psad_bw(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
+    (void)n;
+    uint8_t *x = (uint8_t *)a, *y = (uint8_t *)b;
+    for (uintptr_t i = 0; i < m; i++) {
+        uint64_t sum = 0;
+        for (uintptr_t j = 8 * i; j < 8 * i + 8; j++) sum += x[j] > y[j] ? x[j] - y[j] : y[j] - x[j];
+        ((uint64_t *)res)[i] = sum;
+    }
+}
+/* Every element shifted by one count, the low 64 bits of the second operand; a count of the element's width or
+   more shifts every bit out. */
+#define RCL_X86_SHIFT(NAME, T, EXPR) \
+    static inline void rcl_simd_x86_##NAME(void *res, void *a, void *count, uintptr_t n, uintptr_t m) { \
+        (void)m; \
+        uint64_t c = *(uint64_t *)count; \
+        uint64_t bits = RCL_SIMD_BITS(T); \
+        for (uintptr_t i = 0; i < n; i++) { T x = ((T *)a)[i]; ((T *)res)[i] = (T)(EXPR); } \
+    }
+RCL_X86_SHIFT(sse2_psll_w, uint16_t, c >= bits ? 0 : (uint64_t)x << c)
+RCL_X86_SHIFT(sse2_psll_d, uint32_t, c >= bits ? 0 : (uint64_t)x << c)
+RCL_X86_SHIFT(sse2_psll_q, uint64_t, c >= bits ? 0 : (uint64_t)x << c)
+RCL_X86_SHIFT(sse2_psrl_w, uint16_t, c >= bits ? 0 : (uint64_t)x >> c)
+RCL_X86_SHIFT(sse2_psrl_d, uint32_t, c >= bits ? 0 : (uint64_t)x >> c)
+RCL_X86_SHIFT(sse2_psrl_q, uint64_t, c >= bits ? 0 : (uint64_t)x >> c)
+RCL_X86_SHIFT(sse2_psra_w, int16_t, x >> (c >= bits ? bits - 1 : c))
+RCL_X86_SHIFT(sse2_psra_d, int32_t, x >> (c >= bits ? bits - 1 : c))
+
 static const float inff = 1.0 / 0.0;
 static const double inf = 1.0 / 0.0;
 /* A float from its bits. A NaN constant is written this way: `NAN` or `0.0 / 0.0` gives whichever NaN the
