@@ -770,6 +770,7 @@ run_test! {arthm,num_test,stable}
 run_test! {arthm,shift,stable}
 run_test! {arthm,sub,stable}
 run_test! {arthm,xor,stable}
+run_test! {arthm,wide_overflow,stable}
 run_test! {cast,i8_to_u64,stable}
 run_test! {cast,i16_to_u64,stable}
 run_test! {cast,i32_to_u64,stable}

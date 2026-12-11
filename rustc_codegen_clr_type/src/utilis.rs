@@ -42,6 +42,8 @@ pub fn max_value(tpe: &Type, asm: &mut Assembly) -> V1Node {
         Type::Int(Int::I32) => V1Node::V2(asm.alloc_node(i32::MAX)),
         Type::Int(Int::I16) => V1Node::V2(asm.alloc_node(i16::MAX)),
         Type::Int(Int::I8) => V1Node::V2(asm.alloc_node(i8::MAX)),
+        Type::Int(Int::U128) => V1Node::V2(asm.alloc_node(u128::MAX)),
+        Type::Int(Int::I128) => V1Node::V2(asm.alloc_node(i128::MAX)),
         _ => todo!("Can't get the max value of {tpe:?}"),
     }
 }

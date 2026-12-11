@@ -6,6 +6,7 @@ use cilly::{
     cilnode::MethodKind,
     conv_i16, conv_i32, conv_i64, conv_i8, MethodRef, Type, {ClassRef, Int},
 };
+use crate::binop::bitop::{bit_and_unchecked, bit_xor_unchecked};
 use rustc_codegen_clr_place::place_set;
 use rustc_codegen_clr_type::{utilis::max_value, GetTypeExt};
 
@@ -213,6 +214,14 @@ pub fn saturating_add<'tcx>(
             );
             conv_i8!(diff_capped)
         }
+        Type::Int(Int::I128) => {
+            let sum = crate::binop::add_unchecked(a_ty, a_ty, ctx, a.clone(), b.clone());
+            // A sum is out of range when its sign differs from the sign of both its terms.
+            let a_flips = bit_xor_unchecked(a_ty, a_ty, ctx, a.clone(), sum.clone());
+            let b_flips = bit_xor_unchecked(a_ty, a_ty, ctx, b, sum.clone());
+            let flips = bit_and_unchecked(a_ty, a_ty, ctx, a_flips, b_flips);
+            saturated_i128(a_ty, a, sum, flips, ctx)
+        }
         _ => todo!("Can't use the intrinsic `saturating_add` on {a_type:?}"),
     };
     place_set(destination, calc, ctx)
@@ -406,7 +415,32 @@ pub fn saturating_sub<'tcx>(
             );
             conv_i8!(diff_capped)
         }
+        Type::Int(Int::I128) => {
+            let diff = crate::binop::sub_unchecked(a_ty, a_ty, ctx, a.clone(), b.clone());
+            // A difference is out of range when its terms differ in sign and its sign is not the first term's.
+            let differ = bit_xor_unchecked(a_ty, a_ty, ctx, a.clone(), b);
+            let a_flips = bit_xor_unchecked(a_ty, a_ty, ctx, a.clone(), diff.clone());
+            let flips = bit_and_unchecked(a_ty, a_ty, ctx, differ, a_flips);
+            saturated_i128(a_ty, a, diff, flips, ctx)
+        }
         _ => todo!("Can't use the intrinsic `saturating_sub` on {a_type:?}"),
     };
     place_set(destination, calc, ctx)
+}
+
+/// `wrapped`, or the limit on the side of `a` when the sign bit of `flips` says the operation left the range.
+fn saturated_i128<'tcx>(
+    ty: rustc_middle::ty::Ty<'tcx>,
+    a: V1Node,
+    wrapped: V1Node,
+    flips: V1Node,
+    ctx: &mut MethodCompileCtx<'tcx, '_>,
+) -> V1Node {
+    let wide = Type::Int(Int::I128);
+    let zero = V1Node::V2(ctx.alloc_node(0_i128));
+    let negative = crate::binop::cmp::lt_unchecked(ty, a, zero.clone(), ctx);
+    let least = V1Node::V2(ctx.alloc_node(i128::MIN));
+    let limit = V1Node::select(wide, least, max_value(&wide, ctx), negative, ctx);
+    let left_range = crate::binop::cmp::lt_unchecked(ty, flips, zero, ctx);
+    V1Node::select(wide, limit, wrapped, left_range, ctx)
 }
