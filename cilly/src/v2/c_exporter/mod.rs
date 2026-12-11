@@ -1749,7 +1749,15 @@ impl CExporter {
             let encoded = encode(idx.inner() as u64);
 
             let storage = if self.unit { "static " } else { "" };
-            writeln!(type_defs, "{storage}uint8_t c_{encoded}[] = {{{data}}};")?;
+            // The alignment constants are read with (`const_buffer_align`), whatever the compiler gives an array.
+            let align = 1_u64 << const_data.len().trailing_zeros().min(4);
+            let aligned = if const_data.is_empty() || align == 1 {
+                String::new()
+            } else {
+                // tcc heeds `_Alignas` here, and no `aligned` attribute after the name.
+                format!("_Alignas({align}) ")
+            };
+            writeln!(type_defs, "{storage}uint8_t {aligned}c_{encoded}[] = {{{data}}};")?;
         }
         // Ensure RustVoid present
         let rust_void = asm.rust_void();

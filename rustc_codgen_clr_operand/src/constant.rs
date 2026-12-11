@@ -306,7 +306,7 @@ fn alloc_ptr_unaligned<'tcx>(
     let const_alloc = const_alloc.inner();
     // If aligement is small enough to be *guaranteed*, and no pointers are present.
     if const_alloc.provenance().ptrs().is_empty() {
-        if const_alloc.align.bytes() <= ctx.const_align() {
+        if const_alloc.align.bytes() <= ctx.const_align().max(cilly::v2::asm::const_buffer_align(const_alloc.len())) {
             (
                 ctx.bytebuffer(
                     const_alloc

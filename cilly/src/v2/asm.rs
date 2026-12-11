@@ -1807,6 +1807,18 @@ impl Assembly {
     }
 }
 config!(GUARANTEED_ALIGN, u8, 8);
+config!(C_MODE, bool, false);
+/// The alignment a constant byte buffer of `len` bytes has in the C that is written: the largest power of two that
+/// divides its length, up to 16. A value's size is a multiple of its alignment, so a constant aligned to no more
+/// than 16 is read in place. Buffers have no alignment to count on where no C is written.
+#[must_use]
+pub fn const_buffer_align(len: usize) -> u64 {
+    if len == 0 || !*C_MODE {
+        1
+    } else {
+        1 << len.trailing_zeros().min(4)
+    }
+}
 config!(MAX_STATIC_SIZE, usize, 16);
 /// An initializer, which runs before everything else. By convention, it is used to initialize static / const data. Should not execute any user code
 pub const CCTOR: &str = ".cctor";
