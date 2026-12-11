@@ -267,8 +267,10 @@ pub fn handle_rvalue<'tcx>(
             {
                 let subst = ctx.monomorphize(subst_ref.no_bound_vars().unwrap());
                 let env = rustc_middle::ty::TypingEnv::fully_monomorphized();
-                let Some(instance) = Instance::try_resolve(ctx.tcx(), env, *def_id, subst)
-                    .expect("Invalid function def")
+                // The function a pointer points at takes what the pointer's type says and no more: for a function
+                // that is told where it was called from, that is a function of the compiler's that calls it.
+                let Some(instance) =
+                    Instance::resolve_for_fn_ptr(ctx.tcx(), env, *def_id, subst)
                 else {
                     panic!("ERROR: Could not get function instance. fn type:{operand_ty:?}")
                 };
@@ -279,7 +281,6 @@ pub fn handle_rvalue<'tcx>(
             let function_name = function_name(ctx.tcx().symbol_name(instance));
             let function_sig = crate::function_sig::sig_from_instance_(instance, ctx)
                 .expect("Could not get function signature when trying to get a function pointer!");
-            //FIXME: properly handle `#[track_caller]`
             let call_site = MethodRef::new(
                 *ctx.main_module(),
                 ctx.alloc_string(function_name),
