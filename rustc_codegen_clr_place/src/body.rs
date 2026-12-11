@@ -320,7 +320,15 @@ pub fn place_elem_body<'tcx>(
                 .as_ty()
                 .expect("INVALID PLACE: Indexing into enum variant???");
             let TyKind::Array(element, _) = curr_ty.kind() else {
-                todo!("Can't project into a part of {curr_ty}")
+                // In the middle of a place a slice is its fat pointer, and so is a part of it.
+                let part = super::slice_part(
+                    ctx,
+                    curr_ty,
+                    cilly::cil_node::V1Node::V2(parrent_node),
+                    (*from, *to, *from_end),
+                );
+                let part = cilly::v2::CILNode::from_v1(&part, ctx);
+                return (curr_ty.into(), ctx.alloc_node(part));
             };
             assert!(!from_end, "a part of an array is counted from its start");
             let part = Ty::new_array(ctx.tcx(), *element, to - from);

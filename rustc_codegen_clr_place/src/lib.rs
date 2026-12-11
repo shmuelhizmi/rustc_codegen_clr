@@ -286,3 +286,40 @@ pub(crate) fn array_part_address<'tcx>(
     let first = ctx.offset(first, cilly::Const::USize(from), element);
     ctx.cast_ptr(first, part)
 }
+/// The fat pointer to the part of a slice that a pattern such as `[first, rest @ ..]` binds: `slice` is the type of
+/// the whole slice and `fat` its fat pointer. The part starts `from` elements in, and ends at element `to`, which
+/// is counted back from the end of the slice when `from_end` is set.
+pub(crate) fn slice_part<'tcx>(
+    ctx: &mut MethodCompileCtx<'tcx, '_>,
+    slice: Ty<'tcx>,
+    fat: V1Node,
+    (from, to, from_end): (u64, u64, bool),
+) -> V1Node {
+    use cilly::{FieldDesc, IntoAsmIndex, conv_usize, ld_field};
+    let element = slice.sequence_element_type(ctx.tcx());
+    let element = ctx.type_from_cache(element);
+    let fat_type = rustc_codegen_clr_type::r#type::fat_ptr_to(slice, ctx);
+    let length = if from_end {
+        let name = ctx.alloc_string(cilly::METADATA);
+        let field = ctx.alloc_field(FieldDesc::new(fat_type, name, Type::Int(Int::USize)));
+        V1Node::Sub(
+            Box::new(ld_field!(fat.clone(), field)),
+            Box::new(V1Node::V2(ctx.alloc_node(Const::USize(to + from)))),
+        )
+    } else {
+        V1Node::V2(ctx.alloc_node(Const::USize(to - from)))
+    };
+    let name = ctx.alloc_string(cilly::DATA_PTR);
+    let void_ptr = ctx.nptr(Type::Void);
+    let field = ctx.alloc_field(FieldDesc::new(fat_type, name, void_ptr));
+    let first = ld_field!(fat, field);
+    // An element of no size has no size to step over.
+    let first = if element == Type::Void {
+        first
+    } else {
+        first
+            + V1Node::V2(ctx.alloc_node(Const::USize(from)))
+                * conv_usize!(V1Node::V2(ctx.size_of(element).into_idx(ctx)))
+    };
+    V1Node::create_slice(fat_type, ctx, length, first)
+}

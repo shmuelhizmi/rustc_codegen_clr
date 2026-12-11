@@ -243,51 +243,7 @@ pub fn place_elem_address<'tcx>(
                     (addr_calc, *from),
                 ));
             }
-            let elem_type = curr_type
-                .as_ty()
-                .expect("Can't index into an enum!")
-                .sequence_element_type(ctx.tcx());
-            let elem_type = get_type(elem_type, ctx);
-            let curr_type = fat_ptr_to(curr_type.as_ty().expect("Can't index into an enum!"), ctx);
-
-            if *from_end {
-                //assert!(from >= to, "from_end:{from_end} from:{from} to:{to}");
-                let metadata_name = ctx.alloc_string(cilly::METADATA);
-                let metadata_field = ctx.alloc_field(FieldDesc::new(
-                    curr_type,
-                    metadata_name,
-                    Type::Int(Int::USize),
-                ));
-                let data_ptr_name = ctx.alloc_string(cilly::DATA_PTR);
-                let void_ptr = ctx.nptr(Type::Void);
-                let ptr_field = ctx.alloc_field(FieldDesc::new(curr_type, data_ptr_name, void_ptr));
-                // len = end - start
-                // [from..slice.len() - to] -> (slice.len() - to) - from -> (slice.len() - (to + from)
-                let metadata = V1Node::Sub(
-                    Box::new(ld_field!(addr_calc.clone(), metadata_field)),
-                    Box::new(V1Node::V2(ctx.alloc_node(Const::USize(*to + from)))),
-                );
-
-                let data_ptr = if elem_type != Type::Void {
-                    ld_field!(addr_calc, ptr_field)
-                        + V1Node::V2(ctx.alloc_node(Const::USize(*from)))
-                            * conv_usize!(V1Node::V2(ctx.size_of(elem_type).into_idx(ctx)))
-                } else {
-                    ld_field!(addr_calc, ptr_field)
-                };
-                V1Node::create_slice(curr_type, ctx, metadata, data_ptr)
-            } else {
-                let void_ptr = ctx.nptr(Type::Void);
-                let data_ptr = ctx.alloc_string(cilly::DATA_PTR);
-
-                let ptr_field = ctx.alloc_field(FieldDesc::new(curr_type, data_ptr, void_ptr));
-                let metadata = V1Node::V2(ctx.alloc_node(Const::USize(to - from)));
-                let data_ptr = ld_field!(addr_calc, ptr_field)
-                    + V1Node::V2(ctx.alloc_node(Const::USize(*from)))
-                        * conv_usize!(V1Node::V2(ctx.size_of(elem_type).into_idx(ctx)));
-
-                V1Node::create_slice(curr_type, ctx, metadata, data_ptr)
-            }
+            super::slice_part(ctx, curr_ty, addr_calc, (*from, *to, *from_end))
         }
         PlaceElem::ConstantIndex {
             offset,
