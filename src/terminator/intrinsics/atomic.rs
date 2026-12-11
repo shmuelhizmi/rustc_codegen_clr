@@ -163,6 +163,14 @@ pub fn cxchg<'tcx>(
         flag_desc,
     )
 }
+/// Whether the ordering an atomic intrinsic was called with, its second generic argument, is the sequentially
+/// consistent one.
+pub fn is_seq_cst(call_instance: rustc_middle::ty::Instance<'_>) -> bool {
+    use rustc_middle::ty::consts::ConstExt;
+    let ordering = call_instance.args.const_at(1).to_value();
+    let ordering = ordering.to_branch()[0].to_leaf().to_atomic_ordering();
+    matches!(ordering, rustc_middle::ty::AtomicOrdering::SeqCst)
+}
 /// An atomic store of an integer or a pointer as an exchange whose result is dropped. `None` for any other
 /// type, which the caller stores plainly.
 pub fn store_by_exchange<'tcx>(

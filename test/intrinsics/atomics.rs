@@ -164,6 +164,40 @@ fn ptr_add_data() {
     test_eq!(atom.fetch_byte_sub(5, SeqCst), bytes_from_n(5));
     test_eq!(atom.load(SeqCst), n);
     words_of_16_bits();
+    stores();
+}
+// A store of each ordering and width, and of a pointer, is what the next load reads; its neighbours stay.
+fn stores() {
+    use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU16, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+    let words = [AtomicU64::new(1), AtomicU64::new(2), AtomicU64::new(3)];
+    for (step, ordering) in [Ordering::Relaxed, Ordering::Release, Ordering::SeqCst].into_iter().enumerate() {
+        let value = 0x0123_4567_89ab_cdef_u64.rotate_left(black_box(step as u32) * 8);
+        words[1].store(value, ordering);
+        test_eq!(words[1].load(Ordering::Relaxed), value);
+        test_eq!(words[0].load(Ordering::SeqCst), 1);
+        test_eq!(words[2].load(Ordering::Acquire), 3);
+    }
+    let bytes = [AtomicU8::new(1), AtomicU8::new(2), AtomicU8::new(3)];
+    bytes[1].store(black_box(0xfe), Ordering::Relaxed);
+    test_eq!((bytes[0].load(SeqCst), bytes[1].load(SeqCst), bytes[2].load(SeqCst)), (1, 0xfe, 3));
+    let halves = [AtomicU16::new(1), AtomicU16::new(2), AtomicU16::new(3)];
+    halves[1].store(black_box(0xfedc), Ordering::Release);
+    test_eq!((halves[0].load(SeqCst), halves[1].load(SeqCst), halves[2].load(SeqCst)), (1, 0xfedc, 3));
+    let flag = AtomicBool::new(false);
+    flag.store(black_box(true), Ordering::Release);
+    test_eq!(flag.load(Ordering::Acquire), true);
+    let count = AtomicUsize::new(0);
+    for _ in 0..black_box(10) {
+        let was = count.load(Ordering::Relaxed);
+        count.store(was.wrapping_add(3), Ordering::Relaxed);
+    }
+    test_eq!(count.load(Ordering::Relaxed), 30);
+    let mut target = 5_u32;
+    let pointer = AtomicPtr::new(core::ptr::null_mut::<u32>());
+    pointer.store(black_box(&mut target), Ordering::Release);
+    test_eq!(pointer.load(Ordering::Acquire), &mut target as *mut u32);
+    pointer.store(core::ptr::null_mut(), Ordering::SeqCst);
+    test_eq!(pointer.load(Ordering::SeqCst).is_null(), true);
 }
 // Each operation on a word of 16 bits, signed and not: what it gives back and what it leaves.
 fn words_of_16_bits() {

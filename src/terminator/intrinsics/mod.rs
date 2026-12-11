@@ -240,9 +240,13 @@ pub fn handle_intrinsic<'tcx>(
             let addr = handle_operand(&args[0].node, ctx);
             let val = handle_operand(&args[1].node, ctx);
             let arg_ty = ctx.monomorphize(args[1].node.ty(ctx.body(), ctx.tcx()));
-            // In C an integer or pointer store is an exchange whose result is dropped: a plain store is not
-            // sequentially consistent (a later load on the same thread can run before the store is visible).
+            // In C a sequentially consistent store of an integer or a pointer is an exchange whose result is
+            // dropped: after a plain store, a later load on the same thread can run before the store is visible.
+            // A store of any weaker ordering is a plain one the compiler may not move or drop, as a load is.
             if *crate::config::C_MODE {
+                if !atomic::is_seq_cst(call_instance) {
+                    return vec![V1Root::Volatile(Box::new(ptr_set_op(arg_ty.into(), ctx, addr, val)))];
+                }
                 if let Some(store) = atomic::store_by_exchange(addr.clone(), val.clone(), arg_ty, ctx) {
                     return vec![store];
                 }
