@@ -117,6 +117,8 @@ mod codegen_error;
 pub mod compile_test;
 /// Implementation of compiletime features neccessary for interop.
 mod comptime;
+/// Locals that hold one constant, read where the constant lies.
+mod const_locals;
 /// Method compilation context
 mod fn_ctx;
 /// Signature of a function (inputs)->output
