@@ -232,7 +232,7 @@ impl CodegenBackend for MyBackend {
     fn target_config(&self, sess: &EarlySession) -> rustc_codegen_ssa::TargetConfig {
         // No vector feature is in the base set, so a crate that asks takes its plain code: that is what a C compiler
         // makes fast, and vector intrinsics are run one element at a time here. A crate that cannot build without
-        // one is given it by `-Ctarget-feature`.
+        // one is given it by `-Ctarget-feature`, or by name in `CRATE_TARGET_FEATURES`.
         let base: &[&str] = match sess.target.arch {
             Arch::X86_64 if sess.target.os != Os::None => &["fxsr", "x87"],
             Arch::AArch64 => match &sess.target.os {
@@ -245,11 +245,21 @@ impl CodegenBackend for MyBackend {
             },
             _ => &[],
         };
+        // `CRATE_TARGET_FEATURES=ring=sse,sse2;other=avx` gives crates features by name: the build that sets it
+        // need not pass flags of its own to some crates, which cargo takes from a file and not from the environment.
+        let named = std::env::var("CRATE_TARGET_FEATURES").unwrap_or_default();
+        let of_crate: Vec<&str> = named
+            .split(';')
+            .filter_map(|entry| entry.split_once('='))
+            .filter(|(name, _)| sess.opts.crate_name.as_deref() == Some(name.trim()))
+            .flat_map(|(_, features)| features.split(','))
+            .map(str::trim)
+            .collect();
         // The C compiler has no feature names of its own to tell the user about.
         let target_features = rustc_codegen_ssa::target_features::internal_target_features::<0>(
             sess,
             |_| Default::default(),
-            |feature| base.contains(&feature),
+            |feature| base.contains(&feature) || of_crate.contains(&feature),
         );
         rustc_codegen_ssa::TargetConfig {
             internal_target_features: target_features,
