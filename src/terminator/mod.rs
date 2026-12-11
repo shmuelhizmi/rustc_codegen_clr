@@ -19,6 +19,7 @@ use rustc_middle::{
 use rustc_span::Spanned;
 
 mod asm;
+mod assert;
 mod call;
 mod intrinsics;
 pub fn handle_call_terminator<'tycxt>(
@@ -134,75 +135,12 @@ pub fn handle_terminator<'tcx>(
             target,
             unwind: _,
         } => {
-            let cond = if *expected {
-                handle_operand(cond, ctx)
-            } else {
-                V1Node::Eq(
-                    Box::new(handle_operand(cond, ctx)),
-                    Box::new(V1Node::V2(ctx.alloc_node(*expected))),
-                )
+            let assertion = assert::Assertion {
+                cond,
+                expected: *expected,
+                msg,
             };
-            // FIXME: propelrly handle *all* assertion messages.
-            let main = ctx.main_module();
-
-            let name = match msg.as_ref() {
-                AssertKind::Overflow(op, _, _) => {
-                    let op: BinOp = crate::map_binop(op);
-                    format!("assert_{}", op.name())
-                }
-                AssertKind::OverflowNeg(_) => "assert_neg_overflow".into(),
-                AssertKind::BoundsCheck { len, index } => {
-                    let len = handle_operand(len, ctx);
-                    let index = handle_operand(index, ctx);
-                    let sig = ctx.sig([Type::Bool], Type::Void);
-                    let site = ctx.new_methodref(
-                        *main,
-                        "assert_bounds_check",
-                        sig,
-                        MethodKind::Static,
-                        vec![],
-                    );
-                    return vec![
-                        V1Root::Call {
-                            site,
-                            args: vec![cond].into(),
-                        }
-                        .into(),
-                        V1Root::GoTo {
-                            target: target.as_u32(),
-                            sub_target: 0,
-                        }
-                        .into(),
-                    ];
-                }
-                AssertKind::NullPointerDereference | AssertKind::NullReferenceConstructed => {
-                    "assert_notnull".into()
-                }
-                AssertKind::InvalidEnumConstruction(_) => "assert_enum_valid".into(),
-                AssertKind::MisalignedPointerDereference {
-                    required: _,
-                    found: _,
-                } => "assert_ptr_align".into(),
-                AssertKind::DivisionByZero(_) => "assert_zero_div".into(),
-                AssertKind::RemainderByZero(_) => "assert_zero_rem".into(),
-                AssertKind::ResumedAfterReturn(_) => "assert_coroutine_resume_after_return".into(),
-                AssertKind::ResumedAfterPanic(_) => "assert_coroutine_resume_after_panic".into(),
-                AssertKind::ResumedAfterDrop(_) => "assert_coroutine_resume_after_drop".into(),
-            };
-            let sig = ctx.sig([Type::Bool], Type::Void);
-            let site = ctx.new_methodref(*main, name, sig, MethodKind::Static, vec![]);
-            vec![
-                V1Root::Call {
-                    site,
-                    args: vec![cond].into(),
-                }
-                .into(),
-                V1Root::GoTo {
-                    target: target.as_u32(),
-                    sub_target: 0,
-                }
-                .into(),
-            ]
+            assert::assert(&assertion, *target, terminator.source_info, ctx)
         }
         TerminatorKind::Goto { target } => vec![V1Root::GoTo {
             target: target.as_u32(),
