@@ -127,3 +127,76 @@ pub fn wrapper(entrypoint: MethodRef, asm: &mut Assembly) -> MethodDefIdx {
         panic!("Unsuported entrypoint wrapper signature! entrypoint:{entrypoint:?}");
     }
 }
+
+/// Creates the entry point of a program whose `main` goes through the standard library's `lang_start`: the
+/// statics are initialised, `start(main, argc, argv, sigpipe)` runs, and the process exits with its result.
+/// `start` is `lang_start` instantiated for the return type of `main`.
+pub fn start_wrapper(
+    start: MethodRef,
+    main: MethodRef,
+    sigpipe: u8,
+    asm: &mut Assembly,
+) -> MethodDefIdx {
+    let start_sig = asm[start.sig()].clone();
+    let argv_tpe = start_sig.inputs()[2];
+    let main_module = asm.main_module();
+    let entrypoint_name = asm.alloc_string("entrypoint");
+    let start = asm.alloc_methodref(start);
+    let main = asm.alloc_methodref(main);
+    asm.user_init();
+    let void_fn = asm.sig([], Type::Void);
+    let mut main_fn = |name: &str, sig, asm: &mut Assembly| {
+        let mref = MethodRef::new(
+            *main_module,
+            asm.alloc_string(name),
+            sig,
+            MethodKind::Static,
+            vec![].into(),
+        );
+        asm.alloc_methodref(mref)
+    };
+    let tcctor = main_fn(".tcctor", void_fn, asm);
+    let static_init = main_fn("static_init", void_fn, asm);
+    let argc_sig = asm.sig([], Type::Int(Int::ISize));
+    let argc = main_fn("rcl_argc", argc_sig, asm);
+    let argv_sig = asm.sig([], argv_tpe);
+    let argv = main_fn("rcl_argv", argv_sig, asm);
+    let exit_sig = asm.sig([Type::Int(Int::I32)], Type::Void);
+    let exit = main_fn("exit", exit_sig, asm);
+    let args = [
+        asm.alloc_node(CILNode::LdFtn(main)),
+        asm.alloc_node(CILNode::call(argc, [])),
+        asm.alloc_node(CILNode::call(argv, [])),
+        asm.alloc_node(Const::U8(sigpipe)),
+    ];
+    let code = asm.alloc_node(CILNode::call(start, args));
+    let code = asm.alloc_node(CILNode::IntCast {
+        input: code,
+        target: Int::I32,
+        extend: crate::cilnode::ExtendKind::SignExtend,
+    });
+    let blocks = vec![BasicBlock::new(
+        vec![
+            asm.alloc_root(CILRoot::call(tcctor, [])),
+            asm.alloc_root(CILRoot::call(static_init, [])),
+            asm.alloc_root(CILRoot::call(exit, [code])),
+            asm.alloc_root(CILRoot::VoidRet),
+        ],
+        0,
+        None,
+    )];
+    let sig = asm.sig([], Type::Void);
+    let method = MethodDef::new(
+        Access::Extern,
+        main_module,
+        entrypoint_name,
+        sig,
+        MethodKind::Static,
+        MethodImpl::MethodBody {
+            blocks,
+            locals: vec![],
+        },
+        vec![],
+    );
+    asm.new_method(method)
+}

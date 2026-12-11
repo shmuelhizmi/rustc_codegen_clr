@@ -190,30 +190,38 @@ impl CodegenBackend for MyBackend {
             }
         }
 
-        if let Some((entrypoint, _kind)) = tcx.entry_fn(()) {
+        if let Some((main_def, rustc_session::config::EntryFnType::Main { sigpipe })) =
+            tcx.entry_fn(())
+        {
             let penv = rustc_middle::ty::TypingEnv::fully_monomorphized();
-            let entrypoint = rustc_middle::ty::Instance::try_resolve(
-                tcx,
-                penv,
-                entrypoint,
-                rustc_middle::ty::List::empty(),
-            )
-            .expect("Could not resolve entrypoint!")
-            .expect("Could not resolve entrypoint!");
-            let mut ctx = MethodCompileCtx::new(tcx, None, entrypoint, &mut asm);
-            let sig = function_sig::sig_from_instance_(entrypoint, &mut ctx)
-                .expect("Could not get the signature of the entrypoint.");
-            let symbol = tcx.symbol_name(entrypoint);
-            let symbol = format!("{symbol:?}");
-            let cs = MethodRef::new(
-                *asm.main_module(),
-                asm.alloc_string(symbol),
-                asm.alloc_sig(sig),
-                MethodKind::Static,
-                vec![].into(),
-            );
-
-            cilly::entrypoint::wrapper(cs, &mut asm);
+            let main = rustc_middle::ty::Instance::mono(tcx, main_def);
+            let mut ctx = MethodCompileCtx::new(tcx, None, main, &mut asm);
+            let main_ref = entry_method(main, &mut ctx);
+            let start = tcx
+                .lang_items()
+                .start_fn()
+                .filter(|start| *config::C_MODE && has_backend_code(tcx, start.krate));
+            if let Some(start) = start {
+                // A C program starts as a native one does: `lang_start`, instantiated for what `main` returns,
+                // sets the runtime up, runs `main` and turns its result into the exit code. A standard library
+                // some other backend built has no `lang_start` for this one to call: `main` is called directly.
+                let main_ret = tcx.fn_sig(main_def).no_bound_vars().unwrap().output();
+                let main_ret = tcx.normalize_erasing_regions(
+                    penv,
+                    rustc_middle::ty::Unnormalized::new_wip(main_ret.no_bound_vars().unwrap()),
+                );
+                let start = rustc_middle::ty::Instance::expect_resolve(
+                    tcx,
+                    penv,
+                    start,
+                    tcx.mk_args(&[main_ret.into()]),
+                    rustc_span::DUMMY_SP,
+                );
+                let start_ref = entry_method(start, &mut ctx);
+                cilly::entrypoint::start_wrapper(start_ref, main_ref, sigpipe, &mut asm);
+            } else {
+                cilly::entrypoint::wrapper(main_ref, &mut asm);
+            }
         }
         Box::new(asm)
     }
@@ -360,4 +368,38 @@ fn map_binop(op: &rustc_middle::mir::BinOp) -> cilly::BinOp {
         Shr | ShrUnchecked => cilly::BinOp::Shr,
         _ => todo!(),
     }
+}
+
+/// The reference by which the entry point of a program calls `instance`.
+fn entry_method<'tcx>(
+    instance: rustc_middle::ty::Instance<'tcx>,
+    ctx: &mut MethodCompileCtx<'tcx, '_>,
+) -> MethodRef {
+    let sig = function_sig::sig_from_instance_(instance, ctx)
+        .expect("Could not get the signature of the entrypoint.");
+    let symbol = format!("{:?}", ctx.tcx().symbol_name(instance));
+    MethodRef::new(
+        *ctx.main_module(),
+        ctx.alloc_string(symbol),
+        ctx.alloc_sig(sig),
+        MethodKind::Static,
+        vec![].into(),
+    )
+}
+
+/// Whether the crate `krate` was built by this backend, which is whether its library holds the backend's code.
+fn has_backend_code(tcx: TyCtxt<'_>, krate: rustc_span::def_id::CrateNum) -> bool {
+    let Some(rlib) = tcx.used_crate_source(krate).rlib.as_ref() else {
+        return false;
+    };
+    let Ok(rlib) = std::fs::File::open(rlib) else {
+        return false;
+    };
+    let mut archive = ar::Archive::new(std::io::BufReader::new(rlib));
+    while let Some(Ok(entry)) = archive.next_entry() {
+        if entry.header().identifier().ends_with(b".bc") {
+            return true;
+        }
+    }
+    false
 }

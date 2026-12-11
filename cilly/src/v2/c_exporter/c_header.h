@@ -755,6 +755,8 @@ extern int argc;
 extern char **argv;
 #endif
 static inline char **System_Environment_GetCommandLineArgsa1st() { return argv; }
+static inline intptr_t rcl_argc(void) { return argc; }
+static inline void *rcl_argv(void) { return argv; }
 static inline uintptr_t ld_len(void *arr)
 {
     void **elem = (void **)arr;
