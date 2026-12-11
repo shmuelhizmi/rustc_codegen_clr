@@ -14,6 +14,8 @@ use crate::{
 config!(NO_SFI, bool, false);
 config!(ANSI_C, bool, false);
 config!(NO_OPT, bool, false);
+// Keeps the C file of a unit that compiled, for a person to read: `KEEP_C=1`.
+config!(KEEP_C, bool, false);
 config!(NO_DEBUG, bool, false);
 
 config!(UB_CHECKS, bool, true);
@@ -1748,6 +1750,10 @@ impl CExporter {
         let out = cmd.output()?;
         crate::utilis::record_timing(&format!("{name}/compile_c"), phase);
         if out.status.success() {
+            // The C of a program is several times the size of its objects, and only a failure is read from it.
+            if !*KEEP_C {
+                std::fs::remove_file(c_path)?;
+            }
             return Ok(());
         }
         Err(std::io::Error::other(format!(
