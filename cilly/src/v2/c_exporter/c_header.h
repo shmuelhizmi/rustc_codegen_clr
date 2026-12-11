@@ -1312,6 +1312,82 @@ static inline void rcl_simd_x86_sse2_cvtsd2ss(void *res, void *a, void *b, uintp
 RCL_X86_PACK(sse2_packsswb_128, int16_t, int8_t, -128, 127)
 RCL_X86_PACK(sse2_packssdw_128, int32_t, int16_t, -32768, 32767)
 RCL_X86_PACK(sse2_packuswb_128, int16_t, uint8_t, 0, 255)
+/* The instructions that crates lean on most are the processor's own on x86-64: a crate asks the processor (`cpuid`,
+   below) before it uses one that not every x86-64 has. Each is written as its bytes, with its operands in set
+   registers, so that gcc takes it without being told of the instruction set and tcc, whose assembler knows few
+   vector instructions, takes it as well. RCL_PLAIN_C keeps the C that other processors get. */
+#if defined(__x86_64__) && !defined(RCL_PLAIN_C)
+#define RCL_X86_INSTRUCTIONS 1
+/* tcc keeps no value in a vector register from one statement to the next, and names none as changed. */
+#if defined(__TINYC__)
+#define RCL_X86_CHANGED "memory"
+#else
+#define RCL_X86_CHANGED "memory", "xmm0", "xmm1", "xmm2"
+#endif
+/* `res` = the instruction of the 16 bytes at `a` (in xmm0, where the answer is left) and at `b` (in xmm1). */
+#define RCL_X86_PAIR(INSTRUCTION, res, a, b) \
+    __asm__ volatile(".byte 0xf3,0x0f,0x6f,0x06\n" /* movdqu (%rsi), %xmm0 */ \
+                     ".byte 0xf3,0x0f,0x6f,0x0a\n" /* movdqu (%rdx), %xmm1 */ \
+                     ".byte " INSTRUCTION "\n" \
+                     ".byte 0xf3,0x0f,0x7f,0x07\n" /* movdqu %xmm0, (%rdi) */ \
+                     : : "D"((void *)(res)), "S"((void *)(a)), "d"((void *)(b)) : RCL_X86_CHANGED)
+/* An instruction that works on each 16 bytes by themselves, over vectors of BYTES bytes. */
+#define RCL_X86_LANES(NAME, BYTES, INSTRUCTION) \
+    static inline void rcl_simd_x86_##NAME(void *res, void *a, void *b, uintptr_t n, uintptr_t m) { \
+        (void)n; (void)m; \
+        for (uintptr_t at = 0; at < (BYTES); at += 16) \
+            RCL_X86_PAIR(INSTRUCTION, (uint8_t *)res + at, (uint8_t *)a + at, (uint8_t *)b + at); \
+    }
+RCL_X86_LANES(sse2_pmadd_wd, 4 * m, "0x66,0x0f,0xf5,0xc1")
+RCL_X86_LANES(sse2_psad_bw, 8 * m, "0x66,0x0f,0xf6,0xc1")
+RCL_X86_LANES(ssse3_pshuf_b_128, n, "0x66,0x0f,0x38,0x00,0xc1")
+RCL_X86_LANES(ssse3_pmadd_ub_sw_128, 2 * m, "0x66,0x0f,0x38,0x04,0xc1")
+RCL_X86_LANES(aesni_aesenc, 16, "0x66,0x0f,0x38,0xdc,0xc1")
+RCL_X86_LANES(aesni_aesenclast, 16, "0x66,0x0f,0x38,0xdd,0xc1")
+RCL_X86_LANES(aesni_aesdec, 16, "0x66,0x0f,0x38,0xde,0xc1")
+RCL_X86_LANES(aesni_aesdeclast, 16, "0x66,0x0f,0x38,0xdf,0xc1")
+RCL_X86_LANES(sha256msg1, 16, "0x0f,0x38,0xcc,0xc1")
+RCL_X86_LANES(sha256msg2, 16, "0x0f,0x38,0xcd,0xc1")
+static inline void rcl_simd_x86_aesni_aesimc(void *res, void *a, uintptr_t n, uintptr_t m) {
+    (void)n; (void)m;
+    RCL_X86_PAIR("0x66,0x0f,0x38,0xdb,0xc1", res, a, a);
+}
+/* The immediate, which picks the half of each operand, is part of the instruction: one of four. */
+static inline void rcl_simd_x86_pclmulqdq(void *res, void *a, void *b, void *imm, uintptr_t n, uintptr_t m) {
+    (void)n; (void)m;
+    uint8_t which = *(uint8_t *)imm;
+    if (which & 16) {
+        if (which & 1) RCL_X86_PAIR("0x66,0x0f,0x3a,0x44,0xc1,0x11", res, a, b);
+        else RCL_X86_PAIR("0x66,0x0f,0x3a,0x44,0xc1,0x10", res, a, b);
+    } else {
+        if (which & 1) RCL_X86_PAIR("0x66,0x0f,0x3a,0x44,0xc1,0x01", res, a, b);
+        else RCL_X86_PAIR("0x66,0x0f,0x3a,0x44,0xc1,0x00", res, a, b);
+    }
+}
+/* Two rounds of SHA-256: the state in xmm1 and xmm2, the words and constants in xmm0. */
+static inline void rcl_simd_x86_sha256rnds2(void *res, void *a, void *b, void *k, uintptr_t n, uintptr_t m) {
+    (void)n; (void)m;
+    __asm__ volatile(".byte 0xf3,0x0f,0x6f,0x0e\n" /* movdqu (%rsi), %xmm1 */
+                     ".byte 0xf3,0x0f,0x6f,0x12\n" /* movdqu (%rdx), %xmm2 */
+                     ".byte 0xf3,0x0f,0x6f,0x01\n" /* movdqu (%rcx), %xmm0 */
+                     ".byte 0x0f,0x38,0xcb,0xca\n" /* sha256rnds2 %xmm2, %xmm1 */
+                     ".byte 0xf3,0x0f,0x7f,0x0f\n" /* movdqu %xmm1, (%rdi) */
+                     : : "D"(res), "S"(a), "d"(b), "c"(k) : RCL_X86_CHANGED);
+}
+/* CRC-32C of a value after `crc`: the sum in rax, the value in rcx. */
+#define RCL_X86_CRC(NAME, SUM, T, INSTRUCTION) \
+    static inline void rcl_simd_x86_sse42_##NAME(void *res, void *crc, void *v, uintptr_t n, uintptr_t m) { \
+        (void)n; (void)m; \
+        uint64_t sum = *(SUM *)crc, value = *(T *)v; \
+        __asm__(".byte " INSTRUCTION : "+a"(sum) : "c"(value)); \
+        *(SUM *)res = (SUM)sum; \
+    }
+RCL_X86_CRC(crc32_32_8, uint32_t, uint8_t, "0xf2,0x0f,0x38,0xf0,0xc1")
+RCL_X86_CRC(crc32_32_16, uint32_t, uint16_t, "0x66,0xf2,0x0f,0x38,0xf1,0xc1")
+RCL_X86_CRC(crc32_32_32, uint32_t, uint32_t, "0xf2,0x0f,0x38,0xf1,0xc1")
+RCL_X86_CRC(crc32_64_64, uint64_t, uint64_t, "0xf2,0x48,0x0f,0x38,0xf1,0xc1")
+#endif
+#if !defined(RCL_X86_INSTRUCTIONS)
 static inline void rcl_simd_x86_sse2_pmadd_wd(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
     (void)n;
     int16_t *x = (int16_t *)a, *y = (int16_t *)b;
@@ -1327,6 +1403,7 @@ static inline void rcl_simd_x86_sse2_psad_bw(void *res, void *a, void *b, uintpt
         ((uint64_t *)res)[i] = sum;
     }
 }
+#endif
 /* Every element shifted by one count, the low 64 bits of the second operand; a count of the element's width or
    more shifts every bit out. */
 #define RCL_X86_SHIFT(NAME, T, EXPR) \
@@ -1346,7 +1423,8 @@ RCL_X86_SHIFT(sse2_psra_w, int16_t, x >> (c >= bits ? bits - 1 : c))
 RCL_X86_SHIFT(sse2_psra_d, int32_t, x >> (c >= bits ? bits - 1 : c))
 
 /* The x86 instructions past SSE2 that crates reach once the processor says it has them. Each is written out in
-   C, so that any C compiler takes it; the processor's own instruction is not used. */
+   C, so that any C compiler takes it; the processor's own instruction is used for the ones above alone. */
+#if !defined(RCL_X86_INSTRUCTIONS)
 /* Bytes picked by index within each 16 bytes; an index with its top bit set gives zero. */
 static inline void rcl_simd_x86_ssse3_pshuf_b_128(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
     (void)m;
@@ -1354,6 +1432,7 @@ static inline void rcl_simd_x86_ssse3_pshuf_b_128(void *res, void *a, void *b, u
     for (uintptr_t i = 0; i < n; i++)
         ((uint8_t *)res)[i] = (y[i] & 0x80) ? 0 : x[(i & ~(uintptr_t)15) | (y[i] & 15)];
 }
+#endif
 #define rcl_simd_x86_avx2_pshuf_b rcl_simd_x86_ssse3_pshuf_b_128
 /* Elements picked by index from the whole vector. */
 static inline void rcl_simd_x86_avx2_permd(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
@@ -1363,6 +1442,7 @@ static inline void rcl_simd_x86_avx2_permd(void *res, void *a, void *b, uintptr_
 #define rcl_simd_x86_avx2_permps rcl_simd_x86_avx2_permd
 #define rcl_simd_x86_avx2_pmadd_wd rcl_simd_x86_sse2_pmadd_wd
 #define rcl_simd_x86_avx2_psad_bw rcl_simd_x86_sse2_psad_bw
+#if !defined(RCL_X86_INSTRUCTIONS)
 /* Unsigned bytes times signed bytes, each two neighbours added and held to 16 bits. */
 static inline void rcl_simd_x86_ssse3_pmadd_ub_sw_128(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
     (void)n;
@@ -1373,6 +1453,7 @@ static inline void rcl_simd_x86_ssse3_pmadd_ub_sw_128(void *res, void *a, void *
         ((int16_t *)res)[i] = (int16_t)(sum < -32768 ? -32768 : sum > 32767 ? 32767 : sum);
     }
 }
+#endif
 #define rcl_simd_x86_avx2_pmadd_ub_sw rcl_simd_x86_ssse3_pmadd_ub_sw_128
 /* Every element shifted by the count in the same element of the second operand. */
 #define RCL_X86_SHIFTS(NAME, T, U, EXPR) \
@@ -1426,6 +1507,7 @@ RCL_X86_GATHER(avx2_gather_q_d_256, int64_t, int32_t)
 #define rcl_simd_x86_avx2_gather_q_pd rcl_simd_x86_avx2_gather_q_q
 #define rcl_simd_x86_avx2_gather_q_pd_256 rcl_simd_x86_avx2_gather_q_q
 #define rcl_simd_x86_avx2_gather_q_ps_256 rcl_simd_x86_avx2_gather_q_d_256
+#if !defined(RCL_X86_INSTRUCTIONS)
 /* CRC-32C of `bytes` bytes of `v` after `crc`. */
 static inline uint32_t rcl_x86_crc32c(uint32_t crc, uint64_t v, int bytes) {
     for (int byte = 0; byte < bytes; byte++) {
@@ -1450,6 +1532,7 @@ static inline void rcl_simd_x86_sse42_crc32_64_64(void *res, void *crc, void *v,
     (void)n; (void)m;
     *(uint64_t *)res = rcl_x86_crc32c((uint32_t)*(uint64_t *)crc, *(uint64_t *)v, 8);
 }
+#endif
 /* The bits of `a` that `mask` picks, packed at the low end, and the opposite: the low bits of `a` spread to where
    `mask` has bits. */
 static inline uint64_t rcl_x86_pext(uint64_t a, uint64_t mask) {
@@ -1473,6 +1556,7 @@ RCL_X86_BITS(bmi_pext_32, uint32_t, rcl_x86_pext)
 RCL_X86_BITS(bmi_pext_64, uint64_t, rcl_x86_pext)
 RCL_X86_BITS(bmi_pdep_32, uint32_t, rcl_x86_pdep)
 RCL_X86_BITS(bmi_pdep_64, uint64_t, rcl_x86_pdep)
+#if !defined(RCL_X86_INSTRUCTIONS)
 /* The product of two 64-bit polynomials over the field of two elements: the immediate picks the half of each
    operand. */
 static inline void rcl_simd_x86_pclmulqdq(void *res, void *a, void *b, void *imm, uintptr_t n, uintptr_t m) {
@@ -1487,6 +1571,7 @@ static inline void rcl_simd_x86_pclmulqdq(void *res, void *a, void *b, void *imm
     ((uint64_t *)res)[0] = low;
     ((uint64_t *)res)[1] = high;
 }
+#endif
 /* AES. The two tables, a byte's substitute and what it is the substitute of, are worked out on first use. Two
    threads that both work them out write the same bytes. */
 static uint8_t rcl_aes_box[2][256];
@@ -1549,6 +1634,7 @@ static inline void rcl_aes_round(void *res, void *a, void *key, int inverse, int
     }
     for (int i = 0; i < 16; i++) ((uint8_t *)res)[i] = state[i] ^ ((uint8_t *)key)[i];
 }
+#if !defined(RCL_X86_INSTRUCTIONS)
 #define RCL_X86_AES(NAME, INVERSE, MIX) \
     static inline void rcl_simd_x86_aesni_##NAME(void *res, void *a, void *key, uintptr_t n, uintptr_t m) { \
         (void)n; (void)m; \
@@ -1563,6 +1649,7 @@ static inline void rcl_simd_x86_aesni_aesimc(void *res, void *a, uintptr_t n, ui
     memcpy(res, a, 16);
     rcl_aes_unmix((uint8_t *)res);
 }
+#endif
 static inline void rcl_simd_x86_aesni_aeskeygenassist(void *res, void *a, void *imm, uintptr_t n, uintptr_t m) {
     (void)n; (void)m;
     rcl_aes_boxes();
@@ -1615,6 +1702,7 @@ static inline void rcl_simd_x86_sha1msg2(void *res, void *a, void *b, uintptr_t 
     memcpy(res, out, 16);
 }
 static inline uint32_t rcl_x86_ror(uint32_t x, int by) { return (x >> by) | (x << (32 - by)); }
+#if !defined(RCL_X86_INSTRUCTIONS)
 static inline void rcl_simd_x86_sha256rnds2(void *res, void *a, void *b, void *k, uintptr_t n, uintptr_t m) {
     (void)n; (void)m;
     uint32_t *s1 = (uint32_t *)a, *s2 = (uint32_t *)b, *wk = (uint32_t *)k;
@@ -1645,6 +1733,7 @@ static inline void rcl_simd_x86_sha256msg2(void *res, void *a, void *b, uintptr_
     }
     memcpy(res, out, 16);
 }
+#endif
 #if defined(__x86_64__)
 /* The instructions `cpuid` and `xgetbv`: what the processor says of itself, less the instructions this header has
    no function for. A crate that asks before it uses one of those then takes its other code: nothing of AVX-512
