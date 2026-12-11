@@ -484,14 +484,14 @@ pub fn get_vtable<'tcx>(
     let ty = fx.monomorphize(ty);
 
     let alloc_id = fx.tcx().vtable_allocation((ty, trait_ref));
-    let vtable_len = fx
-        .tcx()
-        .vtable_entries(
-            trait_ref
-                .expect("None trait ref :(")
-                .with_self_ty(fx.tcx(), ty),
-        )
-        .len();
+    // Without a principal trait, the vtable holds only what every vtable starts with.
+    let vtable_len = match trait_ref {
+        Some(trait_ref) => fx
+            .tcx()
+            .vtable_entries(trait_ref.with_self_ty(fx.tcx(), ty))
+            .len(),
+        None => rustc_middle::ty::TyCtxt::COMMON_VTABLE_ENTRIES.len(),
+    };
     let tpe = fixed_array(
         fx,
         cilly::Type::Int(Int::USize),

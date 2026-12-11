@@ -58,6 +58,10 @@ pub fn add_static(def_id: DefId, ctx: &mut MethodCompileCtx<'_, '_>) -> Interned
         .symbol_name(Instance::new_raw(def_id, List::empty()))
         .to_string();
 
+    let name = ctx.alloc_string(symbol.clone());
+    // The first use of a static makes its initialiser. Statics can point at each other in a circle, so one is met
+    // again while its own initialiser is made: it is in the module by then, and only its address is wanted.
+    let met = ctx.class_mut(main_module_id).has_static_field(name, tpe);
     let sfld = ctx.add_static(
         tpe,
         symbol.clone(),
@@ -67,12 +71,13 @@ pub fn add_static(def_id: DefId, ctx: &mut MethodCompileCtx<'_, '_>) -> Interned
         false,
     );
     if ctx.is_unit() {
-        let name = ctx.alloc_string(symbol.clone());
         ctx.export_static(name);
     }
     let ptr = ctx.alloc_node(CILNode::LdStaticFieldAddress(sfld));
     let ptr = ctx.cast_ptr(ptr, Int::U8);
-    let ptr = ptr;
+    if met {
+        return ptr;
+    }
     let initialzer = allocation_initializer_method(&alloc.0, &symbol, ctx, ptr, true);
     let root = ctx.alloc_root(cilly::CILRoot::call(*initialzer, []));
 
@@ -91,12 +96,8 @@ fn alloc_default_type(alloc_id: u64, ctx: &mut MethodCompileCtx<'_, '_>) -> Type
     {
         GlobalAlloc::Memory(alloc) => alloc,
         GlobalAlloc::Static(def_id) => return ctx.type_from_cache(static_ty(def_id, ctx.tcx())),
-        GlobalAlloc::VTable(..) => {
-            todo!()
-        }
-        GlobalAlloc::Function { .. } => {
-            todo!()
-        }
+        // A vtable is an array of words, and a function is read through a pointer by nobody.
+        GlobalAlloc::VTable(..) | GlobalAlloc::Function { .. } => return Type::Int(Int::USize),
         GlobalAlloc::TypeId { .. } => unreachable!("a type id's allocation has no bytes"),
     };
     // The bounds are inclusive: an allocation aligned to 8 is held by `u64`s, and only a larger one is not.
@@ -144,26 +145,26 @@ pub fn add_allocation(
     {
         GlobalAlloc::Memory(alloc) => alloc,
         GlobalAlloc::Static(def_id) => return add_static(def_id, ctx),
-        GlobalAlloc::VTable(..) => {
-            //TODO: handle VTables
-            let field_desc = ctx.add_static(
-                uint8_ptr,
-                format!("v_{alloc_id:x}"),
-                false,
-                main_module_id,
-                None,
-                false,
-            );
-            return (ctx.load_static(field_desc));
+        global_alloc @ GlobalAlloc::VTable(..) => {
+            let (ty, principal) = global_alloc.unwrap_vtable();
+            let ty = ctx.monomorphize(ty);
+            let principal = principal
+                .map(|principal| ctx.tcx().instantiate_bound_regions_with_erased(principal));
+            return crate::constant::get_vtable(ctx, ty, principal);
         }
-        GlobalAlloc::Function { .. } => {
-            //TODO: handle constant functions
-            let alloc_fld = format!("f_{alloc_id:x}");
-            let field_desc =
-                ctx.add_static(uint8_ptr, alloc_fld, false, main_module_id, None, false);
-
-            return (ctx.load_static(field_desc));
-            //todo!("Function/Vtable allocation.");
+        GlobalAlloc::Function { instance } => {
+            let call_info = CallInfo::sig_from_instance_(instance, ctx);
+            let name = function_name(ctx.tcx().symbol_name(instance));
+            let function = MethodRef::new(
+                *ctx.main_module(),
+                ctx.alloc_string(name),
+                ctx.alloc_sig(call_info.sig().clone()),
+                MethodKind::Static,
+                vec![].into(),
+            );
+            let function = ctx.alloc_methodref(function);
+            let address = ctx.alloc_node(CILNode::LdFtn(function));
+            return ctx.cast_ptr(address, Int::U8);
         }
         GlobalAlloc::TypeId { .. } => unreachable!("a type id's allocation has no bytes"),
     };
@@ -353,13 +354,17 @@ fn allocation_initializer_method(
                 let tpe = alloc_default_type(prov.alloc_id().0.into(), ctx);
                 let tpe = ctx.alloc_type(tpe);
                 let ptr_alloc = add_allocation(prov.alloc_id().0.into(), ctx, tpe);
+                // The bytes the pointer lies in say how far into its target it points.
+                let at = offset as usize;
+                let into = u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+                let into = V1Node::V2(ctx.alloc_node(Const::USize(into)));
 
                 trees.push(
                     V1Root::STIndISize(
                         (V1Node::LDLoc(0)
                             + V1Node::V2(ctx.alloc_node(Const::USize(offset.into()))))
                         .cast_ptr(ctx.nptr(Type::Int(Int::USize))),
-                        Into::<V1Node>::into(ptr_alloc).cast_ptr(Type::Int(Int::USize)),
+                        Into::<V1Node>::into(ptr_alloc).cast_ptr(Type::Int(Int::USize)) + into,
                     )
                     .into(),
                 );
