@@ -1769,12 +1769,11 @@ impl CExporter {
             crate::utilis::record_timing("link_c", phase);
         }
         let stdout = String::from_utf8_lossy(&out.stdout);
-        let stderr = String::from_utf8_lossy(&out.stderr);
         if !*LINKER_RECOVER {
+            // The compiler's exit status tells whether it failed: its warnings quote Rust source, which holds any
+            // word.
             assert!(
-                !(stderr.contains("error:")
-                    || stderr.contains("fatal")
-                    || stderr.contains("failed")),
+                out.status.success(),
                 "stdout:{} stderr:{} cmd:{cmd:?}",
                 stdout,
                 String::from_utf8_lossy(&out.stderr)
@@ -1854,10 +1853,9 @@ impl Exporter for CExporter {
             let out = cmd.output().unwrap();
             println!("Linked {target:?}");
             let stdout = String::from_utf8_lossy(&out.stdout);
-            let stderr = String::from_utf8_lossy(&out.stderr);
             if !*LINKER_RECOVER {
                 assert!(
-                    !(stderr.contains("error") || stderr.contains("fatal")),
+                    out.status.success(),
                     "stdout:{} stderr:{} cmd:{cmd:?}",
                     stdout,
                     String::from_utf8_lossy(&out.stderr)
