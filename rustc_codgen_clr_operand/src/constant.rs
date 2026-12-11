@@ -353,8 +353,11 @@ fn load_const_scalar<'tcx>(
 
             if matches!(scalar_type, Type::Ptr(_)) {
                 return ctx.cast_ptr(ptr, const_type_idx);
-            } else if matches!(scalar_type, Type::FnPtr(_)) {
-                return ptr;
+            } else if let Type::FnPtr(sig) = scalar_type {
+                // A closure that is a constant function pointer is the function that takes the closure first, a
+                // value of no size: the pointer is given the type the constant has.
+                let node = CILNode::PtrCast(ptr, Box::new(cilly::v2::cilnode::PtrCastRes::FnPtr(sig)));
+                return ctx.alloc_node(node);
             }
             let src_ptr = ctx.nptr(Int::U8);
             let ptr = ctx.cast_ptr(ptr, Int::U8);
