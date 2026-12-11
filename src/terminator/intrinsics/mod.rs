@@ -348,23 +348,9 @@ pub fn handle_intrinsic<'tcx>(
         "saturating_sub" => vec![saturating_sub(args, destination, ctx, call_instance)],
         "align_of_val" => vec![type_info::align_of_val(args, destination, ctx, call_instance)],
         // .NET guarantees all loads are tear-free. TODO: what bout C?
-        "atomic_load" => {
-            //I am not sure this is implemented properly
-            debug_assert_eq!(
-                args.len(),
-                1,
-                "The intrinsic `atomic_load_relaxed` MUST take in exactly 1 argument!"
-            );
-            let ops = handle_operand(&args[0].node, ctx);
-            let arg = ctx.monomorphize(args[0].node.ty(ctx.body(), ctx.tcx()));
-            let arg_ty = arg.builtin_deref(true).unwrap();
-            let arg_type = ctx.type_from_cache(arg_ty);
-            let ops = V1Node::LdObj {
-                ptr: Box::new(ops),
-                obj: Box::new(arg_type),
-            }; //;deref_op(arg_ty.into(), ctx, ops);
-            vec![place_set(destination, ops, ctx)]
-        }
+        // A load another thread's store may change at any moment: the C compiler must not move it out of a
+        // loop that waits for that store, which it does to a plain load.
+        "atomic_load" => vec![volitale_load(args, destination, ctx)],
         "sqrtf32" => float_unop(args, destination, ctx, Float::F32, "Sqrt"),
         "carrying_mul_add"
             if !matches!(

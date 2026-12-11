@@ -490,6 +490,16 @@ pub fn add_item<'tcx>(
     }
 }
 
+/// Whether `item` is one of the functions a C compiler's code calls for what the machine has no instruction for
+/// (`__udivti3`, `memcpy`, `sqrt`), as Rust's `compiler_builtins` crate defines them. Those are the C compiler's
+/// own runtime's: the Rust copies are written for the LLVM backend, down to its inline assembly, and must not
+/// take their place.
+pub fn is_c_runtime_function<'tcx>(item: MonoItem<'tcx>, tcx: TyCtxt<'tcx>) -> bool {
+    matches!(item, MonoItem::Fn(_))
+        && tcx.is_compiler_builtins(rustc_span::def_id::LOCAL_CRATE)
+        && rustc_demangle::try_demangle(item.symbol_name(tcx).name).is_err()
+}
+
 /// Records, for an assembly compiled on its own, how the other objects of the program see `item`.
 pub fn set_linkage<'tcx>(
     asm: &mut Assembly,

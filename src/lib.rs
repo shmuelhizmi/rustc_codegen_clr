@@ -191,7 +191,7 @@ impl CodegenBackend for MyBackend {
         let mut added = rustc_data_structures::fx::FxHashSet::default();
         for cgu in cgus.codegen_units {
             for (item, data) in cgu.items() {
-                if !added.insert(*item) {
+                if !added.insert(*item) || assembly::is_c_runtime_function(*item, tcx) {
                     continue;
                 }
                 assembly::add_item(&mut asm, *item, tcx).expect("Could not add function");
