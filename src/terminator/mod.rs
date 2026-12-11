@@ -45,7 +45,7 @@ pub fn handle_call_terminator<'tycxt>(
                 "fn_ty{fn_ty:?} in call is not a function type!"
             );
             let fn_ty = ctx.monomorphize(fn_ty);
-            let call_ops = call::call(fn_ty, ctx, args, destination, terminator.source_info.span);
+            let call_ops = call::call(fn_ty, ctx, args, destination, terminator.source_info);
             //eprintln!("\nCalling FnDef:{fn_ty:?}. call_ops:{call_ops:?}");
             trees.extend(call_ops.into_iter().map(std::convert::Into::into));
         }

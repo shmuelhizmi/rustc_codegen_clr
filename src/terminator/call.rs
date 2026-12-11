@@ -334,7 +334,7 @@ pub fn call_inner<'tcx>(
     ctx: &mut MethodCompileCtx<'tcx, '_>,
     args: &[Spanned<Operand<'tcx>>],
     destination: &Place<'tcx>,
-    span: rustc_span::Span,
+    source_info: rustc_middle::mir::SourceInfo,
 ) -> Vec<V1Root> {
     if let rustc_middle::ty::InstanceKind::Virtual(_def, fn_idx) = instance.def {
         assert!(!args.is_empty());
@@ -458,7 +458,7 @@ pub fn call_inner<'tcx>(
             args,
             destination,
             instance,
-            span,
+            source_info,
             ctx,
         );
     }
@@ -593,9 +593,9 @@ pub fn call_inner<'tcx>(
         // let arg_len = args.len();
         //assert_eq!(args.len() + 1,signature.inputs().len(),"ERROR: mismatched argument count. \nsignature inputs:{:?} \narguments:{args:?}\narg_len:{arg_len}\n",signature.inputs());
         // assert_eq!(signature.inputs()[signature.inputs().len() - 1],tpe);
-        //FIXME:This assembles a panic location from uninitialized memory. This WILL lead to bugs once unwinding is added. The fields `file`,`col`, and `line` should be set there.
-        call_args.push(V1Node::uninit_val(tpe, ctx));
-        //panic!("Call with PanicLocation!");
+        // A `#[track_caller]` function takes where it was called from as one more argument.
+        let _ = tpe;
+        call_args.push(crate::caller_location::of_call(source_info, ctx));
     }
     //assert_eq!(args.len(),signature.inputs().len(),"CALL SIGNATURE ARG COUNT MISMATCH!");
     let is_void = matches!(signature.output(), cilly::Type::Void);
@@ -628,7 +628,7 @@ pub fn call<'tcx>(
     ctx: &mut MethodCompileCtx<'tcx, '_>,
     args: &[Spanned<Operand<'tcx>>],
     destination: &Place<'tcx>,
-    span: rustc_span::Span,
+    source_info: rustc_middle::mir::SourceInfo,
 ) -> Vec<V1Root> {
     let fn_type = ctx.monomorphize(fn_type);
     let instance = if let TyKind::FnDef(def_id, subst_ref) = fn_type.kind() {
@@ -644,5 +644,5 @@ pub fn call<'tcx>(
     } else {
         todo!("Trying to call a type which is not a function definition!");
     };
-    call_inner(fn_type, instance, ctx, args, destination, span)
+    call_inner(fn_type, instance, ctx, args, destination, source_info)
 }

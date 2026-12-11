@@ -101,9 +101,10 @@ pub fn handle_intrinsic<'tcx>(
     args: &[Spanned<Operand<'tcx>>],
     destination: &Place<'tcx>,
     call_instance: Instance<'tcx>,
-    span: rustc_span::Span,
+    source_info: rustc_middle::mir::SourceInfo,
     ctx: &mut MethodCompileCtx<'tcx, '_>,
 ) -> Vec<V1Root> {
+    let span = source_info.span;
     if *crate::config::C_MODE && cilly::builtins::simd::is_supported(fn_name) {
         return vec![simd::call(fn_name, args, destination, ctx)];
     }
@@ -119,7 +120,7 @@ pub fn handle_intrinsic<'tcx>(
             vec![V1Root::Nop]
         }
         "black_box" => vec![black_box(args, destination, call_instance, ctx)],
-        "caller_location" => vec![caller_location(destination, ctx, span)],
+        "caller_location" => vec![caller_location(destination, ctx, source_info)],
         "compare_bytes" => vec![place_set(
             destination,
             compare_bytes(
@@ -1056,7 +1057,7 @@ pub fn handle_intrinsic<'tcx>(
             let allset = call!(allset, []);
             vec![place_set(destination, call!(eq, [x, allset]), ctx)]
         }
-        _ => intrinsic_slow(fn_name, args, destination, ctx, call_instance, span),
+        _ => intrinsic_slow(fn_name, args, destination, ctx, call_instance, source_info),
     }
 }
 fn intrinsic_slow<'tcx>(
@@ -1065,8 +1066,9 @@ fn intrinsic_slow<'tcx>(
     destination: &Place<'tcx>,
     ctx: &mut MethodCompileCtx<'tcx, '_>,
     call_instance: Instance<'tcx>,
-    span: rustc_span::Span,
+    source_info: rustc_middle::mir::SourceInfo,
 ) -> Vec<V1Root> {
+    let span = source_info.span;
     // Then, demangle the type name, converting it to a Rust-style one (eg. `core::option::Option::h8zc8s`)
     let demangled = rustc_demangle::demangle(fn_name);
     // Using formating preserves the generic hash.
@@ -1088,12 +1090,12 @@ fn intrinsic_slow<'tcx>(
             ctx,
             args,
             destination,
-            span,
+            source_info,
         )
     } else {
         assert!(demangled.contains("::"));
         let striped = demangled_to_stem(&demangled);
-        handle_intrinsic(striped, args, destination, call_instance, span, ctx)
+        handle_intrinsic(striped, args, destination, call_instance, source_info, ctx)
     }
 }
 fn volitale_load<'tcx>(
@@ -1120,15 +1122,10 @@ fn volitale_load<'tcx>(
 fn caller_location<'tcx>(
     destination: &Place<'tcx>,
     ctx: &mut MethodCompileCtx<'tcx, '_>,
-    span: rustc_span::Span,
+    source_info: rustc_middle::mir::SourceInfo,
 ) -> V1Root {
-    let caller_loc = ctx.tcx().span_as_caller_location(span);
-    let caller_loc_ty = ctx.tcx().caller_location_ty();
-    place_set(
-        destination,
-        load_const_value(caller_loc, caller_loc_ty, ctx),
-        ctx,
-    )
+    let location = crate::caller_location::of_call(source_info, ctx);
+    place_set(destination, location, ctx)
 }
 fn demangled_to_stem(s: &str) -> &str {
     let mut res = None;

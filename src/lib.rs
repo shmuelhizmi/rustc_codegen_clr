@@ -107,6 +107,8 @@ pub mod basic_block;
 /// Code handling binary operations
 mod binop;
 mod call_info;
+/// Where a call was made from, for `#[track_caller]`.
+mod caller_location;
 /// Code hansling rust `as` casts.
 mod casts;
 /// Runtime errors and utlity functions/macros related to them
