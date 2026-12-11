@@ -1274,6 +1274,12 @@ impl Assembly {
             {
                 let alloc = MethodRef::aligned_alloc(self);
                 MethodImpl::wrapper(self.alloc_methodref(alloc), &mref, self)
+            } else if self[mref.name()].starts_with("rcl_llvm_")
+                && !super::c_exporter::is_header_declared(&self[mref.name()])
+            {
+                // One of LLVM's own intrinsics, which the C runtime has no function for: no library defines
+                // it, so the program ends where it calls it.
+                MethodImpl::Missing
             } else if mref.class() == *self.main_module()
                 && (self.is_unit() || is_foreign_symbol(&self[mref.name()]))
             {
@@ -1286,8 +1292,14 @@ impl Assembly {
             } else {
                 MethodImpl::Missing
             };
+            // A stand-in for a function nobody has is each object's own.
+            let access = if matches!(imp, MethodImpl::Missing) {
+                Access::Private
+            } else {
+                Access::Public
+            };
             let method_def = MethodDef::new(
-                Access::Public,
+                access,
                 ClassDefIdx(mref.class()),
                 mref.name(),
                 mref.sig(),

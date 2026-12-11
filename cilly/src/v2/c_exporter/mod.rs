@@ -33,6 +33,7 @@ use super::{
     Assembly, BinOp, CILNode, CILRoot, ClassRef, Const, Exporter, FnSig, Int, MethodDef, MethodRef,
     Type,
 };
+pub(crate) use utilis::is_header_declared;
 use utilis::*;
 
 pub struct CExporter {
@@ -1183,9 +1184,10 @@ impl CExporter {
                     .map(|(idx, i)| format!("{} A{}", nonvoid_c_type(*i, asm), idx))
                     .intersperse(",".into())
                     .collect::<String>();
+                let storage = self.storage(asm, def);
                 writeln!(
                     method_defs,
-                    "{output} {method_name}({inputs}){{eprintf(\"Missing method {method_name}\\n\");abort();}}"
+                    "{storage}{output} {method_name}({inputs}){{eprintf(\"Missing method {method_name}\\n\");abort();}}"
                 )?;
                 return Ok(());
             }

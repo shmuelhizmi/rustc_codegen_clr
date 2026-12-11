@@ -1059,7 +1059,6 @@ pub fn handle_intrinsic<'tcx>(
         _ => intrinsic_slow(fn_name, args, destination, ctx, call_instance, span),
     }
 }
-use rustc_span::span_bug;
 fn intrinsic_slow<'tcx>(
     fn_name: &str,
     args: &[Spanned<Operand<'tcx>>],
@@ -1075,11 +1074,12 @@ fn intrinsic_slow<'tcx>(
     if demangled == fn_name {
         let intrinsic = ctx.tcx().intrinsic(call_instance.def_id()).unwrap();
         if intrinsic.must_be_overridden {
-            span_bug!(
-                span,
-                "intrinsic {} must be overridden by rustc_codgen_clr, but isn't",
-                intrinsic.name,
-            );
+            // The crate still compiles: most code that names such an intrinsic is never run.
+            let message = format!("the intrinsic {} is not supported", intrinsic.name);
+            ctx.tcx()
+                .dcx()
+                .span_warn(span, format!("{message}: the program ends where it reaches it"));
+            return vec![V1Root::throw(&message, ctx)];
         }
         super::call::call_inner(
             Instance::new_raw(call_instance.def_id(), call_instance.args)
