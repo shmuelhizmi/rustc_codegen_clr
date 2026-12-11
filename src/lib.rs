@@ -190,9 +190,10 @@ impl CodegenBackend for MyBackend {
     /// Lowers a crate. A program whose crates are each compiled to objects goes through the compiler's own
     /// driver, one codegen unit at a time (`units`); any other becomes one assembly, held in memory.
     fn codegen_crate<'a>(&self, tcx: TyCtxt<'_>) -> Box<dyn Any> {
-        cilly::c_exporter::CExporter::choose_c_compiler(
-            tcx.sess.opts.optimize != rustc_session::config::OptLevel::No,
-        );
+        cilly::c_exporter::CExporter::choose_c_compiler(!matches!(
+            tcx.sess.opts.optimize,
+            rustc_session::config::OptLevel::No | rustc_session::config::OptLevel::Less
+        ));
         if *config::C_OBJECTS {
             return Box::new(rustc_codegen_ssa::base::codegen_crate(units::Units::default(), tcx));
         }

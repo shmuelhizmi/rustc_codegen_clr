@@ -48,25 +48,27 @@ pub struct CExporter {
     unit: bool,
     /// Whether the C says which Rust line each statement is of. Only debug information reads it.
     source_lines: bool,
-    /// How many functions and statics were given a section of their own (`own_section`).
+    /// How many functions and statics were given a section (`own_section`), and how many share each.
     sections: u32,
+    section_shared_by: u32,
     /// The definitions of the statics that are data. They follow the declarations of the functions, which they
     /// can point to.
     data_defs: Vec<u8>,
 }
 /// The C compiler of this crate, when it is not the one `CC` names.
-static UNOPTIMISED_COMPILER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static FAST_COMPILER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 impl CExporter {
-    /// A crate built without optimisation is compiled by the compiler `CC_UNOPTIMISED` names, when it names one:
-    /// a fast C compiler for the crates a person is working on, and `CC`, an optimising one, for the rest.
+    /// A crate that asks for no more than the first level of optimisation is compiled by the compiler `CC_FAST`
+    /// names, when it names one: a fast C compiler for the crates a person is working on, and `CC`, an
+    /// optimising one, for the rest. The first level is what a workspace gives its own crates to keep their
+    /// tests quick; the build time an optimising C compiler takes for it is more than the tests get back.
     pub fn choose_c_compiler(optimised: bool) {
-        if let (false, Ok(cc)) = (optimised, std::env::var("CC_UNOPTIMISED")) {
-            let _ = UNOPTIMISED_COMPILER.set(cc);
+        if let (false, Ok(cc)) = (optimised, std::env::var("CC_FAST")) {
+            let _ = FAST_COMPILER.set(cc);
         }
     }
     pub fn c_compiler() -> String {
-        (UNOPTIMISED_COMPILER.get().cloned())
-            .unwrap_or_else(|| std::env::var("CC").unwrap_or("cc".to_owned()))
+        (FAST_COMPILER.get().cloned()).unwrap_or_else(|| std::env::var("CC").unwrap_or("cc".to_owned()))
     }
     pub fn is_tcc() -> bool {
         Self::c_compiler().contains("tcc")
@@ -123,6 +125,7 @@ impl CExporter {
             unit: false,
             source_lines: true,
             sections: 0,
+            section_shared_by: 1,
             data_defs: vec![],
         }
     }
@@ -139,7 +142,7 @@ impl CExporter {
         }
         self.sections += 1;
         // The C library defines `__attribute__` away for a compiler it does not know; this spelling it leaves.
-        format!("__attribute((section(\"{kind}.r{}\"))) ", self.sections)
+        format!("__attribute((section(\"{kind}.r{}\"))) ", self.sections / self.section_shared_by)
     }
     /// Declares the static `fname`, whose first value is `data`, as a C structure of its bytes and addresses,
     /// and writes its definition to `data_defs`.
@@ -1855,6 +1858,12 @@ impl CExporter {
         let mut exporter = Self::new(!is_main, vec![], vec![]);
         exporter.unit = true;
         exporter.source_lines = debug;
+        // An object file numbers its sections in 16 bits, and tcc writes no object with more: each section with
+        // an address in it has a second one for its relocations. The definitions of a very large unit share
+        // sections, a few to each.
+        let definitions = asm.method_defs().len()
+            + (asm.class_defs().values()).map(|class| class.static_fields().len()).sum::<usize>();
+        exporter.section_shared_by = u32::try_from(definitions / 20_000 + 1).unwrap();
         let phase = std::time::Instant::now();
         let mut c_out = std::io::BufWriter::new(std::fs::File::create(c_path)?);
         exporter.export_to_write(asm, &mut c_out, !is_main, false)?;

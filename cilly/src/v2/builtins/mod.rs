@@ -480,6 +480,28 @@ pub fn insert_exeception_stub(asm: &mut Assembly, patcher: &mut MissingMethodPat
     insert_catch_unwind_stub(asm, patcher);
 }
 pub fn insert_exception(asm: &mut Assembly, patcher: &mut MissingMethodPatcher) {
+    // C has no exception objects: a panic unwinds by a flag each call is followed by a look at. The type is
+    // declared as the one word it holds, and has no constructor to compile.
+    if *atomics::C_MODE {
+        let rust_exception = asm.alloc_string("RustException");
+        let data_pointer = asm.alloc_string("data_pointer");
+        let extends = Some(ClassRef::exception(asm));
+        asm.class_def(ClassDef::new(
+            rust_exception,
+            false,
+            0,
+            extends,
+            vec![(Type::Int(Int::USize), data_pointer, Some(0))],
+            vec![],
+            Access::Public,
+            Some(NonZeroU32::new(8).unwrap()),
+            None,
+            true,
+        ))
+        .unwrap();
+        insert_catch_unwind(asm, patcher);
+        return;
+    }
     let rust_exception = asm.alloc_string("RustException");
     let data_pointer = asm.alloc_string("data_pointer");
     let this = asm.alloc_string("this");
