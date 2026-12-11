@@ -770,6 +770,27 @@ impl CExporter {
                             ));
                         }
                     }
+                    // A fat pointer written to where an address says, for that address: the two stores, where a
+                    // function was called.
+                    [place, data, metadata] if builtin == "store_fat_ptr" => {
+                        if let Type::Ptr(fat) = params[0] {
+                            if let Some(class) = asm[fat].as_class_ref() {
+                                let fields = [crate::DATA_PTR, crate::METADATA].map(|name| member(asm, class, name));
+                                let [place, data, metadata] = [place, data, metadata].map(|arg| {
+                                    Self::node_to_string_implict(asm[arg].clone(), asm, locals, inputs, sig)
+                                });
+                                return Ok(format!(
+                                    "({{ {fat}* rcl_p = ({}); rcl_p->{} = ({}); rcl_p->{} = ({}); rcl_p; }})",
+                                    place?,
+                                    fields[0],
+                                    data?,
+                                    fields[1],
+                                    metadata?,
+                                    fat = c_tpe(asm[fat], asm),
+                                ));
+                            }
+                        }
+                    }
                     _ => (),
                 }
                 let call_args = Self::call_args(args, &params, asm, locals, inputs, sig);
@@ -1197,6 +1218,19 @@ impl CExporter {
                 let (method, args, _is_pure) = info.as_ref();
                 let method = asm[*method].clone();
                 let params = method.stack_inputs(asm).to_vec();
+                // An element of an array set: the store, where the array's function was called.
+                if let ([array, index, value], Some(element)) = (&args[..], array_set_element(asm, &method, &params)) {
+                    let [array, index, value] = [array, index, value].map(|arg| {
+                        Self::node_to_string_implict(asm[*arg].clone(), asm, locals, inputs, sig)
+                    });
+                    return Ok(format!(
+                        "(({element}*)({}))[{}] = ({});",
+                        array?,
+                        index?,
+                        value?,
+                        element = c_tpe(element, asm),
+                    ));
+                }
                 let mut call_args = Self::call_args(args, &params, asm, locals, inputs, sig);
                 if method.kind() == MethodKind::Constructor {
                     let owner = nonvoid_c_type(Type::ClassRef(method.class()), asm);
@@ -1857,6 +1891,22 @@ impl CExporter {
             format!("#line {line_start} {file:?}", file = &asm[file])
         }
     }
+}
+/// The element type of the array whose `set_Item` function `method` is, when the element is passed by value: the
+/// class of an array of a set length is its first element, with the size of them all.
+fn array_set_element(asm: &Assembly, method: &MethodRef, params: &[Type]) -> Option<Type> {
+    if method.kind() != MethodKind::Instance || &asm[method.name()] != "set_Item" || params.len() != 3 {
+        return None;
+    }
+    let def = asm.class_ref_to_def(method.class())?;
+    let element = match asm[def].fields() {
+        [(element, name, Some(0))] if &asm[*name] == "f0" => *element,
+        _ => return None,
+    };
+    let by_value = element == params[2]
+        && !matches!(element, Type::Void | Type::SIMDVector(_))
+        && asm.passed_by_address(element).is_none();
+    by_value.then_some(element)
 }
 /// The field `name` of a value of the class `owner`, as C names it: a class that says where each of its fields
 /// lies holds each in a union of its own.
