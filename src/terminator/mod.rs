@@ -261,9 +261,10 @@ pub fn handle_terminator<'tcx>(
         TerminatorKind::InlineAsm {
             template,
             operands,
+            options,
             targets,
             ..
-        } => asm::inline_asm(template, operands, targets, ctx),
+        } => asm::inline_asm((template, *options), operands, targets, ctx),
         TerminatorKind::UnwindTerminate(_) => {
             let loc = terminator.source_info.span;
             vec![

@@ -1229,6 +1229,16 @@ impl CExporter {
                 lib,
                 preserve_errno,
             } => {
+                if let Some(body) = asm[*lib].strip_prefix(crate::C_BODY_LIB) {
+                    // A function the backend wrote in C: its parameters are A0, A1 and so on.
+                    let params = (def.ref_to().stack_inputs(asm).iter().enumerate())
+                        .map(|(idx, tpe)| format!("{} A{idx}", param_c_type(*tpe, asm)))
+                        .intersperse(",".into())
+                        .collect::<String>();
+                    writeln!(method_decls, "static {output} {method_name}({params});")?;
+                    writeln!(method_defs, "static {output} {method_name}({params}){{\n{body}\n}}")?;
+                    return Ok(());
+                }
                 if is_header_declared(&mname) {
                     return Ok(());
                 }

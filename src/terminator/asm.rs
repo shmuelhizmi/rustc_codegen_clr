@@ -1,25 +1,26 @@
-//! Inline assembly. None of it is assembled: the few instructions programs really reach are answered in C.
-//! The instructions that ask the processor what it can do are answered instead of run: every register they fill
-//! reads zero, which says a processor with no optional feature. A crate that asks before it uses vector
+//! Inline assembly. The few instructions programs reach on every path are answered in C, so that any C compiler
+//! takes them. The instructions that ask the processor what it can do are answered instead of run: every register
+//! they fill reads zero, which says a processor with no optional feature. A crate that asks before it uses vector
 //! instructions then takes its plain code. `lock not` on a word in memory, which crates run as a cheap full
 //! memory barrier, is a function of the C header, and so is `syscall`, which goes through the C library's
 //! function of that name. Assembly with no instruction at all, which crates write to keep a value from the
-//! optimiser, only hands each value it takes to where it gives it back. Any other instruction ends the program
-//! where it is reached.
+//! optimiser, only hands each value it takes to where it gives it back. Any other x86 assembly becomes a C
+//! function of its own whose body is the assembly as GNU C writes it (`gnu_asm`); a C compiler with no assembler
+//! for it ends the program where the function is called, and so does assembly this cannot write.
 use crate::assembly::MethodCompileCtx;
 use cilly::{
     cil_node::V1Node, cil_root::V1Root, cil_tree::CILTree, cilnode::MethodKind, Const, Int, MethodRef, Type,
 };
-use rustc_ast::InlineAsmTemplatePiece;
+use rustc_ast::{InlineAsmOptions, InlineAsmTemplatePiece};
 use rustc_codegen_clr_place::{place_address, place_set};
 use rustc_codegen_clr_type::GetTypeExt;
-use rustc_codgen_clr_operand::handle_operand;
+use rustc_codgen_clr_operand::{handle_operand, operand_address};
 use rustc_middle::mir::{BasicBlock, InlineAsmOperand};
 
 /// The instructions that only ask the processor about itself.
 const QUERIES: [&str; 2] = ["cpuid", "xgetbv"];
 pub fn inline_asm<'tcx>(
-    template: &[InlineAsmTemplatePiece],
+    (template, options): (&[InlineAsmTemplatePiece], InlineAsmOptions),
     operands: &[InlineAsmOperand<'tcx>],
     targets: &[BasicBlock],
     ctx: &mut MethodCompileCtx<'tcx, '_>,
@@ -55,8 +56,14 @@ pub fn inline_asm<'tcx>(
     }
     let is_query = words.iter().any(|word| QUERIES.contains(word));
     if !is_query {
-        eprintln!("Inline assembly is not yet supported!");
-        return vec![V1Root::throw("Inline assembly is not yet supported!", ctx).into()];
+        let Some(call) = gnu_asm((template, options), operands, ctx) else {
+            let message = format!("Assembly the backend cannot write in C: {}", text.trim());
+            eprintln!("{message}");
+            return vec![V1Root::throw(&message, ctx).into()];
+        };
+        trees.push(call.into());
+        trees.push(continue_at(targets, ctx));
+        return trees;
     }
     for operand in operands {
         let (InlineAsmOperand::Out {
@@ -237,4 +244,284 @@ fn syscall<'tcx>(
     }
     let address = place_address(&place, ctx).cast_ptr(ctx.nptr(Type::Int(Int::ISize)));
     Some(vec![V1Root::STIndISize(address, cilly::conv_isize!(call))])
+}
+
+/// Where assembly wants a value: any register of a class, or one register. `constraint` is GNU C's letter for
+/// the class, `fixed` the register's name there, and `vector` says the register holds floats and vectors.
+struct Seat {
+    constraint: &'static str,
+    fixed: Option<String>,
+    vector: bool,
+}
+impl Seat {
+    fn of(reg: rustc_target::asm::InlineAsmRegOrRegClass) -> Option<Self> {
+        use rustc_target::asm::{InlineAsmReg, InlineAsmRegClass, InlineAsmRegOrRegClass, X86InlineAsmRegClass};
+        match reg {
+            InlineAsmRegOrRegClass::RegClass(InlineAsmRegClass::X86(class)) => {
+                let (constraint, vector) = match class {
+                    X86InlineAsmRegClass::reg => ("r", false),
+                    X86InlineAsmRegClass::reg_abcd => ("Q", false),
+                    X86InlineAsmRegClass::reg_byte => ("q", false),
+                    X86InlineAsmRegClass::xmm_reg => ("x", true),
+                    _ => return None,
+                };
+                Some(Self { constraint, fixed: None, vector })
+            }
+            InlineAsmRegOrRegClass::Reg(InlineAsmReg::X86(reg)) => {
+                let name = reg.name();
+                let (constraint, fixed, vector) = match name {
+                    "ax" | "bx" | "cx" | "dx" | "si" | "di" => ("r", format!("r{name}"), false),
+                    "al" | "bl" | "cl" | "dl" | "sil" | "dil" => ("q", name.to_owned(), false),
+                    _ if name.starts_with('r') && name[1..].parse::<u8>().is_ok() => ("r", name.to_owned(), false),
+                    _ if sixteen(name, "xmm").is_some() => ("x", name.to_owned(), true),
+                    _ => return None,
+                };
+                Some(Self { constraint, fixed: Some(fixed), vector })
+            }
+            _ => None,
+        }
+    }
+    /// The C type of the variable that holds a value of `size` bytes in this seat.
+    fn holds(&self, size: u64) -> Option<&'static str> {
+        Some(match (self.vector, size) {
+            (false, 1) => "uint8_t",
+            (false, 2) => "uint16_t",
+            (false, 4) => "uint32_t",
+            (false, 8) => "uint64_t",
+            (true, 4) => "float",
+            (true, 8) => "double",
+            (true, 16) => "rcl_asm_v16",
+            _ => return None,
+        })
+    }
+    /// The letter GNU C puts before an operand to print the register at the width a placeholder asks for.
+    fn width(&self, modifier: Option<char>) -> Option<&'static str> {
+        Some(match (self.vector, self.constraint, modifier) {
+            (true, _, None | Some('x')) => "x",
+            (true, _, Some('y')) => "t",
+            (true, _, Some('z')) => "g",
+            (false, "q", None) | (false, _, Some('l')) => "b",
+            (false, _, Some('h')) => "h",
+            (false, _, Some('x')) => "w",
+            (false, _, Some('e')) => "k",
+            (false, _, None | Some('r')) => "q",
+            _ => return None,
+        })
+    }
+}
+/// The number of the register `name` when it is one of the first sixteen of `family`.
+fn sixteen(name: &str, family: &str) -> Option<u8> {
+    name.strip_prefix(family)?.parse().ok().filter(|number| *number < 16)
+}
+/// The name GNU C knows a register by when assembly only overwrites it. `Some(None)` is a register no code the C
+/// compiler writes holds a value in, which it need not be told about.
+fn clobbered(reg: rustc_target::asm::InlineAsmRegOrRegClass) -> Option<Option<String>> {
+    let rustc_target::asm::InlineAsmRegOrRegClass::Reg(rustc_target::asm::InlineAsmReg::X86(reg)) = reg else {
+        return None;
+    };
+    let name = reg.name();
+    if let Some(number) = ["xmm", "ymm", "zmm"].iter().find_map(|family| sixteen(name, family)) {
+        return Some(Some(format!("xmm{number}")));
+    }
+    if ["zmm", "ymm", "k", "mm", "st", "tmm"].iter().any(|family| name.starts_with(family)) {
+        return Some(None);
+    }
+    Seat::of(rustc_target::asm::InlineAsmRegOrRegClass::Reg(rustc_target::asm::InlineAsmReg::X86(reg)))
+        .map(|seat| seat.fixed)
+}
+/// A piece of an assembly template as a C string that is a GNU C template holds it.
+fn template_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    for c in text.chars() {
+        match c {
+            '%' => out.push_str("%%"),
+            '{' | '}' | '|' => {
+                out.push('%');
+                out.push(c);
+            }
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+/// The C of one assembly block: what it declares, what it gives the assembler and what it stores afterwards.
+#[derive(Default)]
+struct Written {
+    params: Vec<Type>,
+    args: Vec<V1Node>,
+    before: String,
+    seated: String,
+    outputs: Vec<String>,
+    inputs: Vec<String>,
+    clobbers: Vec<String>,
+    unseated: String,
+    after: String,
+}
+impl Written {
+    /// A value handed to the function: its parameter's name. A vector comes by its address, so that the function
+    /// is called the same way whatever a vector is in C.
+    fn value<'tcx>(&mut self, value: &rustc_middle::mir::Operand<'tcx>, ctx: &mut MethodCompileCtx<'tcx, '_>) -> (String, u64) {
+        let ty = ctx.monomorphize(value.ty(ctx.body(), ctx.tcx()));
+        let size = ctx.layout_of(ty).size.bytes();
+        let tpe = ctx.type_from_cache(ty);
+        let param = format!("A{}", self.params.len());
+        if matches!(tpe, Type::SIMDVector(_)) {
+            let void_ptr = ctx.nptr(Type::Void);
+            self.params.push(void_ptr);
+            self.args.push(operand_address(value, ctx).cast_ptr(void_ptr));
+            (param, size)
+        } else {
+            self.params.push(tpe);
+            self.args.push(handle_operand(value, ctx));
+            (format!("&{param}"), size)
+        }
+    }
+    /// The place a result is stored in: the name of the parameter that holds its address.
+    fn place<'tcx>(&mut self, place: &rustc_middle::mir::Place<'tcx>, ctx: &mut MethodCompileCtx<'tcx, '_>) -> (String, u64) {
+        let ty = ctx.monomorphize(place.ty(ctx.body(), ctx.tcx()).ty);
+        let size = ctx.layout_of(ty).size.bytes();
+        let void_ptr = ctx.nptr(Type::Void);
+        let param = format!("A{}", self.params.len());
+        self.params.push(void_ptr);
+        self.args.push(place_address(place, ctx).cast_ptr(void_ptr));
+        (param, size)
+    }
+    /// One operand that sits in a register: `from` is where its first value is and `to` where its last goes, each
+    /// with its size. The value is kept in a plain variable, and is in the register only around the assembly,
+    /// where no call can overwrite a register that was asked for by name.
+    fn seat(&mut self, idx: usize, seat: &Seat, (from, to): (Option<(String, u64)>, Option<(String, u64)>), early: bool) -> Option<()> {
+        let size = from.iter().chain(&to).map(|(_, size)| *size).max()?;
+        let tpe = seat.holds(size)?;
+        self.before.push_str(&format!("{tpe} t{idx}; memset(&t{idx}, 0, sizeof(t{idx}));\n"));
+        if let Some((from, size)) = &from {
+            self.before.push_str(&format!("memcpy(&t{idx}, {from}, {size});\n"));
+        }
+        match &seat.fixed {
+            Some(register) => self.seated.push_str(&format!("register {tpe} v{idx} __asm__(\"{register}\") = t{idx};\n")),
+            None => self.seated.push_str(&format!("{tpe} v{idx} = t{idx};\n")),
+        }
+        let constraint = seat.constraint;
+        match (&from, &to) {
+            (Some(_), None) => self.inputs.push(format!("[v{idx}] \"{constraint}\" (v{idx})")),
+            (Some(_), Some(_)) => self.outputs.push(format!("[v{idx}] \"+{constraint}\" (v{idx})")),
+            (None, _) => {
+                let early = if early && seat.fixed.is_none() { "&" } else { "" };
+                self.outputs.push(format!("[v{idx}] \"={early}{constraint}\" (v{idx})"));
+            }
+        }
+        if let Some((to, size)) = &to {
+            self.unseated.push_str(&format!("t{idx} = v{idx};\n"));
+            self.after.push_str(&format!("memcpy({to}, &t{idx}, {size});\n"));
+        }
+        Some(())
+    }
+}
+/// x86 assembly as a call of a C function made for it. None for assembly this does not know how to write: a
+/// label, a symbol, a register GNU C has no way to ask for, or a value that does not fit the register it is
+/// given.
+fn gnu_asm<'tcx>(
+    (template, options): (&[InlineAsmTemplatePiece], InlineAsmOptions),
+    operands: &[InlineAsmOperand<'tcx>],
+    ctx: &mut MethodCompileCtx<'tcx, '_>,
+) -> Option<V1Root> {
+    let mut written = Written::default();
+    // What a placeholder that names the operand is replaced with: a register and its seat, or a constant's text.
+    let mut named: Vec<Option<Result<Seat, String>>> = Vec::new();
+    for (idx, operand) in operands.iter().enumerate() {
+        named.push(match operand {
+            InlineAsmOperand::In { reg, value } => {
+                let seat = Seat::of(*reg)?;
+                let from = written.value(value, ctx);
+                written.seat(idx, &seat, (Some(from), None), false)?;
+                Some(Ok(seat))
+            }
+            InlineAsmOperand::Out { reg, place: None, .. } => match clobbered(*reg) {
+                Some(clobber) => {
+                    written.clobbers.extend(clobber.map(|name| format!("\"{name}\"")));
+                    None
+                }
+                // A register of a class that is only overwritten: a variable nobody reads sits in it.
+                None => {
+                    let seat = Seat::of(*reg)?;
+                    let tpe = seat.holds(if seat.vector { 16 } else { 8 })?;
+                    written.seated.push_str(&format!("{tpe} v{idx};\n"));
+                    written.outputs.push(format!("[v{idx}] \"=&{}\" (v{idx})", seat.constraint));
+                    Some(Ok(seat))
+                }
+            },
+            InlineAsmOperand::Out { reg, late, place: Some(place) } => {
+                let seat = Seat::of(*reg)?;
+                let to = written.place(place, ctx);
+                written.seat(idx, &seat, (None, Some(to)), !late)?;
+                Some(Ok(seat))
+            }
+            InlineAsmOperand::InOut { reg, in_value, out_place, .. } => {
+                let seat = Seat::of(*reg)?;
+                let from = written.value(in_value, ctx);
+                // A register that is read and then only overwritten is still written to.
+                let to = match out_place {
+                    Some(place) => written.place(place, ctx),
+                    None => (format!("&t{idx}"), 0),
+                };
+                written.seat(idx, &seat, (Some(from), Some(to)), false)?;
+                Some(Ok(seat))
+            }
+            InlineAsmOperand::Const { value } => {
+                let constant = ctx.monomorphize(value.const_);
+                let ty = constant.ty();
+                let evaluated = constant
+                    .eval(ctx.tcx(), rustc_middle::ty::TypingEnv::fully_monomorphized(), value.span)
+                    .ok()?;
+                let layout = ctx.layout_of(ty);
+                let scalar = evaluated.try_to_scalar_int()?;
+                Some(Err(rustc_codegen_ssa::common::asm_const_to_str(ctx.tcx(), value.span, scalar, layout)))
+            }
+            _ => return None,
+        });
+    }
+    let mut text = String::new();
+    for piece in template {
+        match piece {
+            InlineAsmTemplatePiece::String(piece) => text.push_str(&template_text(piece)),
+            InlineAsmTemplatePiece::Placeholder { operand_idx, modifier, .. } => match named.get(*operand_idx)?.as_ref()? {
+                Ok(seat) => text.push_str(&format!("%{}[v{operand_idx}]", seat.width(*modifier)?)),
+                Err(constant) => text.push_str(&template_text(constant)),
+            },
+        }
+    }
+    if !options.contains(InlineAsmOptions::ATT_SYNTAX) {
+        text = format!(".intel_syntax noprefix\\n{text}\\n.att_syntax prefix");
+    }
+    if !options.contains(InlineAsmOptions::PRESERVES_FLAGS) {
+        written.clobbers.push("\"cc\"".into());
+    }
+    if !options.contains(InlineAsmOptions::NOMEM) {
+        written.clobbers.push("\"memory\"".into());
+    }
+    let volatile = if options.contains(InlineAsmOptions::PURE) { "" } else { "volatile " };
+    let unreachable = if options.contains(InlineAsmOptions::NORETURN) { "__builtin_unreachable();\n" } else { "" };
+    let Written { params, args, before, seated, outputs, inputs, clobbers, unseated, after } = written;
+    let (outputs, inputs, clobbers) = (outputs.join(", "), inputs.join(", "), clobbers.join(", "));
+    let body = format!(
+        "#if defined(__TINYC__)\nfprintf(stderr, \"Assembly this C compiler has no assembler for\\n\"); abort();\n#else\n\
+         typedef char rcl_asm_v16 __attribute__((vector_size(16), may_alias));\n{before}{seated}\
+         __asm__ {volatile}(\"{text}\" : {outputs} : {inputs} : {clobbers});\n{unseated}{after}{unreachable}#endif"
+    );
+    let name = format!("rcl_asm_{}", cilly::utilis::encode(cilly::calculate_hash(&body)));
+    let (name, sig) = (ctx.alloc_string(name), ctx.sig(params, Type::Void));
+    let main = *ctx.main_module();
+    let lib = ctx.alloc_string(format!("{}{body}", cilly::C_BODY_LIB));
+    let function = MethodRef::new(main, name, sig, MethodKind::Static, vec![].into());
+    let site = ctx.alloc_methodref(function.clone());
+    // A crate can hold the same assembly many times over: each generic function it is written in.
+    if ctx.method_ref_to_def(site).is_none() {
+        let written = cilly::MethodImpl::Extern { lib, preserve_errno: false };
+        let function = function.into_def(written, cilly::Access::Public, ctx);
+        ctx.new_method(function);
+    }
+    Some(V1Root::Call { site, args: args.into() })
 }

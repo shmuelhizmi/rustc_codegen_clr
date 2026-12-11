@@ -52,6 +52,10 @@ pub mod v2;
 pub const METADATA: &str = "m";
 /// The name of a weak reference to a symbol is the symbol's behind this prefix.
 pub const WEAK_SYMBOL_PREFIX: &str = "rcl_weak_";
+/// What the library of an extern function starts with when the function is no library's: the backend wrote its
+/// body in C, and the rest of the library's name is that body. The C exporter defines the function in each file
+/// that calls it; every other part of the compiler sees a function it cannot look into.
+pub const C_BODY_LIB: &str = "rcl_c_body:";
 /// The data pointer of a slice
 pub const DATA_PTR: &str = "d";
 /// The tag of an enum
