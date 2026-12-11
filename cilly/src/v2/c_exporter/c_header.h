@@ -690,6 +690,36 @@ static inline void System_Threading_Thread_MemoryBarrierv()
     uintptr_t slot = 0;
     (void)System_Threading_Interlocked_Exchangerusizeusizeusize(&slot, 1);
 }
+/* The instruction `lock not`: every bit of a word in memory is flipped in one step. Code runs it on a word of
+   its own stack for the other thing it does, which is all a full memory barrier does. */
+static inline void rcl_asm_lock_not_u32(void *at)
+{
+    uint32_t seen = *(uint32_t *)at;
+    while (System_Threading_Interlocked_CompareExchangeru32u32u32u32((uint32_t *)at, ~seen, seen) != seen)
+        seen = *(uint32_t *)at;
+}
+static inline void rcl_asm_lock_not_u64(void *at)
+{
+    uint64_t seen = *(uint64_t *)at;
+    while (System_Threading_Interlocked_CompareExchangeru64u64u64u64((uint64_t *)at, ~seen, seen) != seen)
+        seen = *(uint64_t *)at;
+}
+/* The instruction `syscall`, through the C library's function of that name. The library turns a failure into -1
+   and the error into errno; the kernel's own answer, the negated error, is put back, and errno is left as it was. */
+#if defined(__linux__)
+extern long rcl_libc_syscall(long number, ...) __asm__("syscall");
+extern int *rcl_libc_errno(void) __asm__("__errno_location");
+static inline uintptr_t rcl_asm_syscall(uintptr_t number, uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    int *error = rcl_libc_errno();
+    int before = *error;
+    long answer = rcl_libc_syscall((long)number, a0, a1, a2, a3, a4, a5);
+    if (answer == -1)
+        answer = -(long)*error;
+    *error = before;
+    return (uintptr_t)answer;
+}
+#endif
 static inline uint32_t System_Threading_Interlocked_Addru32u32u32(uint32_t *addr, uint32_t addend)
 {
     eprintf("Can't System_Threading_Interlocked_Addru32u32u32 yet.\n");
