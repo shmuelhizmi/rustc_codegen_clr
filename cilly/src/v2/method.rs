@@ -394,6 +394,89 @@ impl MethodDef {
             .blocks()
             .map(|vec| vec.as_ref())
     }
+    /// A C function takes an argument more aligned than the stack by its address (`Assembly::passed_by_address`),
+    /// so such an argument has to be a place. One that is not, the result of a call for one, is first stored
+    /// in a local of its own.
+    pub fn place_aligned_args(&mut self, asm: &mut Assembly) {
+        let MethodImpl::MethodBody { blocks, locals } = self.implementation_mut() else {
+            return;
+        };
+        let state = std::cell::RefCell::new((Vec::new(), locals));
+        let place = |args: &[Interned<CILNode>], params: &[Type], asm: &mut Assembly| {
+            let mut args = args.to_vec();
+            for (arg, param) in args.iter_mut().zip(params) {
+                if asm.passed_by_address(*param).is_none() || asm[*arg].is_place() {
+                    continue;
+                }
+                let mut state = state.borrow_mut();
+                let (stores, locals) = &mut *state;
+                let local = locals.len() as u32;
+                locals.push((None, asm.alloc_type(*param)));
+                stores.push(asm.alloc_root(CILRoot::StLoc(local, *arg)));
+                *arg = asm.alloc_node(CILNode::LdLoc(local));
+            }
+            args.into_boxed_slice()
+        };
+        let needs_place = |args: &[Interned<CILNode>], params: &[Type], asm: &Assembly| {
+            args.iter()
+                .zip(params)
+                .any(|(arg, param)| asm.passed_by_address(*param).is_some() && !asm[*arg].is_place())
+        };
+        for block in blocks.iter_mut() {
+            // A look that changes nothing comes first: nearly no call has such an argument.
+            let found = block.roots().iter().any(|root| {
+                super::CILIter::new(asm.get_root(*root).clone(), asm).any(|elem| match elem {
+                    super::iter::CILIterElem::Node(CILNode::Call(info)) => {
+                        needs_place(&info.1, asm[info.0].stack_inputs(asm), asm)
+                    }
+                    super::iter::CILIterElem::Root(CILRoot::Call(info)) => {
+                        needs_place(&info.1, asm[info.0].stack_inputs(asm), asm)
+                    }
+                    super::iter::CILIterElem::Node(CILNode::CallI(info)) => {
+                        needs_place(&info.2, asm[info.1].inputs(), asm)
+                    }
+                    super::iter::CILIterElem::Root(CILRoot::CallI(info)) => {
+                        needs_place(&info.2, asm[info.1].inputs(), asm)
+                    }
+                    _ => false,
+                })
+            });
+            if !found {
+                continue;
+            }
+            let mut roots = Vec::with_capacity(block.roots().len());
+            for root_idx in block.roots().iter().copied() {
+                let root = asm[root_idx].clone().map(
+                    asm,
+                    &mut |root, asm| match root {
+                        CILRoot::Call(info) => {
+                            let params = asm[info.0].stack_inputs(asm).to_vec();
+                            CILRoot::Call(Box::new((info.0, place(&info.1, &params, asm), info.2)))
+                        }
+                        CILRoot::CallI(info) => {
+                            let params = asm[info.1].inputs().to_vec();
+                            CILRoot::CallI(Box::new((info.0, info.1, place(&info.2, &params, asm))))
+                        }
+                        _ => root,
+                    },
+                    &mut |node, asm| match node {
+                        CILNode::Call(info) => {
+                            let params = asm[info.0].stack_inputs(asm).to_vec();
+                            CILNode::Call(Box::new((info.0, place(&info.1, &params, asm), info.2)))
+                        }
+                        CILNode::CallI(info) => {
+                            let params = asm[info.1].inputs().to_vec();
+                            CILNode::CallI(Box::new((info.0, info.1, place(&info.2, &params, asm))))
+                        }
+                        _ => node,
+                    },
+                );
+                roots.append(&mut state.borrow_mut().0);
+                roots.push(asm.alloc_root(root));
+            }
+            *block.roots_mut() = roots;
+        }
+    }
     pub fn adjust_aligement(&mut self, asm: &mut Assembly) {
         let MethodImpl::MethodBody { blocks, locals } = self.implementation_mut() else {
             return;
@@ -403,7 +486,12 @@ impl MethodDef {
             .iter()
             .map(|(name, tpe)| (*name, *tpe, asm.alignof_type(*tpe)))
             .enumerate()
+            .filter(|(_, (_, _, align))| *align > asm.guaranted_align() as u64)
             .collect();
+        // Most functions have no such local, and need no look at their code.
+        if to_map.is_empty() {
+            return;
+        }
         // Check which locals get their address taken.
         let mut local_address_of = vec![false; locals.len()];
         for node in blocks

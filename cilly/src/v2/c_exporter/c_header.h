@@ -129,6 +129,13 @@ static inline rcl_u128 rcl_bswap128(rcl_u128 val){
 #define loc_alloc_aligned(name, type, align, hash) name = (void*)((((size_t)(&hash + align - 1)) / align)*align); 
 #endif
 
+// A value more aligned than the stack comes to a function by its address, in the parameter rcl_arg<at>. The
+// function copies it to bytes aligned as the type asks, and reads and writes it there, through rcl_at<at>.
+#define RCL_ARG_BY_ADDRESS(type, at, align) \
+    uint8_t rcl_bytes##at[sizeof(type) + (align)]; \
+    type* const rcl_at##at = (type*)(((uintptr_t)rcl_bytes##at + (align) - 1) & ~((uintptr_t)(align) - 1)); \
+    memcpy((void*)rcl_at##at, rcl_arg##at, sizeof(type));
+
 #ifdef __clang__
 #define _Float128 long double
 #endif

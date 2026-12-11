@@ -129,6 +129,31 @@ impl CExporter {
             ""
         }
     }
+    /// The arguments of a call as C takes them: each by its value, and one whose type is more aligned than the
+    /// stack by its address (`Assembly::passed_by_address`).
+    fn call_args(
+        args: &[Interned<CILNode>],
+        params: &[Type],
+        asm: &mut Assembly,
+        locals: &[LocalDef],
+        inputs: &[(Type, Option<Interned<IString>>)],
+        sig: Interned<FnSig>,
+    ) -> String {
+        args.iter()
+            .enumerate()
+            .map(|(at, arg)| {
+                let value =
+                    Self::node_to_string_implict(asm[*arg].clone(), asm, locals, inputs, sig).unwrap();
+                match params.get(at) {
+                    Some(param) if asm.passed_by_address(*param).is_some() => {
+                        format!("(void*)&({value})")
+                    }
+                    _ => value,
+                }
+            })
+            .intersperse(",".into())
+            .collect::<String>()
+    }
     fn export_method_decl(
         asm: &Assembly,
         mref: &MethodRef,
@@ -142,7 +167,7 @@ impl CExporter {
         let mut inputs = mref
             .stack_inputs(asm)
             .iter()
-            .map(|i| nonvoid_c_type(*i, asm))
+            .map(|i| param_c_type(*i, asm))
             .intersperse(",".into())
             .collect::<String>();
         if mref.kind() == MethodKind::Constructor {
@@ -552,35 +577,14 @@ impl CExporter {
                 }
             },
             CILNode::LdLoc(loc) => local_name(locals, asm, loc),
-            CILNode::LdArg(arg) => match inputs[arg as usize].1 {
-                Some(arg_name) => variable_name(&asm[arg_name]),
-                None => format!("A{arg}",),
-            },
-            CILNode::LdArgA(arg) => match inputs[arg as usize].1 {
-                Some(arg_name) => format!("&{}", variable_name(&asm[arg_name])),
-                None => format!("&A{arg}",),
-            },
+            CILNode::LdArg(arg) => arg_place(inputs, asm, arg),
+            CILNode::LdArgA(arg) => format!("&{}", arg_place(inputs, asm, arg)),
             CILNode::LdLocA(loc) => format!("&{}", local_name(locals, asm, loc),),
             CILNode::Call(info) => {
                 let (method, args, _is_pure) = info.as_ref();
                 let method = asm[*method].clone();
-                let call_args = args
-                    .iter()
-                    .map(|arg| {
-                        format!(
-                            "{}",
-                            Self::node_to_string_implict(
-                                asm[*arg].clone(),
-                                asm,
-                                locals,
-                                inputs,
-                                sig
-                            )
-                            .unwrap()
-                        )
-                    })
-                    .intersperse(",".into())
-                    .collect::<String>();
+                let params = method.stack_inputs(asm).to_vec();
+                let call_args = Self::call_args(args, &params, asm, locals, inputs, sig);
                 let class = &asm[method.class()];
                 let class_name = escape_ident(&asm[class.name()]);
                 let mname = escape_ident(&asm[method.name()]);
@@ -760,28 +764,13 @@ impl CExporter {
             CILNode::CallI(info) => {
                 let (fn_ptr, fn_ptr_sig, args) = info.as_ref();
                 let fn_ptr_sig = asm[*fn_ptr_sig].clone();
-                let call_args = args
-                    .iter()
-                    .map(|arg| {
-                        format!(
-                            "{}",
-                            Self::node_to_string_implict(
-                                asm[*arg].clone(),
-                                asm,
-                                locals,
-                                inputs,
-                                sig
-                            )
-                            .unwrap()
-                        )
-                    })
-                    .intersperse(",".into())
-                    .collect::<String>();
+                let call_args =
+                    Self::call_args(args, fn_ptr_sig.inputs(), asm, locals, inputs, sig);
                 let ret = c_tpe(*fn_ptr_sig.output(), asm);
                 let args = fn_ptr_sig
                     .inputs()
                     .iter()
-                    .map(|i| nonvoid_c_type(*i, asm))
+                    .map(|i| param_c_type(*i, asm))
                     .intersperse(",".into())
                     .collect::<String>();
                 let fn_ptr = Self::node_to_string(asm[*fn_ptr].clone(), asm, locals, inputs, sig)?;
@@ -858,17 +847,11 @@ impl CExporter {
                     node = Self::node_to_string(asm[node_idx].clone(), asm, locals, inputs, sig)?,
                 ));
             }
-            CILRoot::StArg(arg, node_idx) => match inputs[arg as usize].1 {
-                Some(name) => format!(
-                    "{name} = {node};",
-                    node = Self::node_to_string(asm[node_idx].clone(), asm, locals, inputs, sig)?,
-                    name = variable_name(&asm[name]),
-                ),
-                None => format!(
-                    "A{arg} = {node};",
-                    node = Self::node_to_string(asm[node_idx].clone(), asm, locals, inputs, sig)?,
-                ),
-            },
+            CILRoot::StArg(arg, node_idx) => format!(
+                "{place} = {node};",
+                node = Self::node_to_string(asm[node_idx].clone(), asm, locals, inputs, sig)?,
+                place = arg_place(inputs, asm, arg),
+            ),
             CILRoot::Ret(node_idx) => format!(
                 "return {node};",
                 node = Self::node_to_string(asm[node_idx].clone(), asm, locals, inputs, sig)?
@@ -1010,23 +993,8 @@ impl CExporter {
             CILRoot::Call(info) => {
                 let (method, args, _is_pure) = info.as_ref();
                 let method = asm[*method].clone();
-                let mut call_args = args
-                    .iter()
-                    .map(|arg| {
-                        format!(
-                            "{}",
-                            Self::node_to_string_implict(
-                                asm[*arg].clone(),
-                                asm,
-                                locals,
-                                inputs,
-                                sig
-                            )
-                            .unwrap()
-                        )
-                    })
-                    .intersperse(",".into())
-                    .collect::<String>();
+                let params = method.stack_inputs(asm).to_vec();
+                let mut call_args = Self::call_args(args, &params, asm, locals, inputs, sig);
                 if method.kind() == MethodKind::Constructor {
                     let owner = nonvoid_c_type(Type::ClassRef(method.class()), asm);
                     call_args = format!("*({owner}*)malloc(sizeof({owner})),{call_args}");
@@ -1073,28 +1041,13 @@ impl CExporter {
             CILRoot::CallI(info) => {
                 let (fn_ptr, fn_ptr_sig, args) = info.as_ref();
                 let fn_ptr_sig = asm[*fn_ptr_sig].clone();
-                let call_args = args
-                    .iter()
-                    .map(|arg| {
-                        format!(
-                            "{}",
-                            Self::node_to_string_implict(
-                                asm[*arg].clone(),
-                                asm,
-                                locals,
-                                inputs,
-                                sig
-                            )
-                            .unwrap()
-                        )
-                    })
-                    .intersperse(",".into())
-                    .collect::<String>();
+                let call_args =
+                    Self::call_args(args, fn_ptr_sig.inputs(), asm, locals, inputs, sig);
                 let ret = c_tpe(*fn_ptr_sig.output(), asm);
                 let args = fn_ptr_sig
                     .inputs()
                     .iter()
-                    .map(|i| nonvoid_c_type(*i, asm))
+                    .map(|i| param_c_type(*i, asm))
                     .intersperse(",".into())
                     .collect::<String>();
                 let fn_ptr = Self::node_to_string(asm[*fn_ptr].clone(), asm, locals, inputs, sig)?;
@@ -1153,7 +1106,7 @@ impl CExporter {
                     .ref_to()
                     .stack_inputs(asm)
                     .iter()
-                    .map(|i| nonvoid_c_type(*i, asm))
+                    .map(|i| param_c_type(*i, asm))
                     .intersperse(",".into())
                     .collect::<String>();
                 // A weak reference: its address is null when nothing defines the symbol. The attribute is spelled
@@ -1185,7 +1138,7 @@ impl CExporter {
                     .stack_inputs(asm)
                     .iter()
                     .enumerate()
-                    .map(|(idx, i)| format!("{} A{}", nonvoid_c_type(*i, asm), idx))
+                    .map(|(idx, i)| format!("{} A{}", param_c_type(*i, asm), idx))
                     .intersperse(",".into())
                     .collect::<String>();
                 let storage = self.storage(asm, def);
@@ -1202,18 +1155,19 @@ impl CExporter {
         let inputs = stack_inputs
             .iter()
             .enumerate()
-            .map(|(idx, (tpe, name))| match name {
-                Some(name) => format!(
-                    "{} {name}",
-                    nonvoid_c_type(*tpe, asm),
-                    name = variable_name(&asm[*name]),
-                ),
-                None => format!("{} A{idx} ", nonvoid_c_type(*tpe, asm)),
+            .map(|(idx, (tpe, _))| {
+                format!("{} {}", param_c_type(*tpe, asm), arg_param(&stack_inputs, asm, idx as u32))
             })
             .intersperse(",".into())
             .collect::<String>();
         let storage = self.storage(asm, def);
         writeln!(method_defs, "{storage}{output} {method_name}({inputs}){{")?;
+        // An argument that came by its address is copied to bytes aligned as its type.
+        for (idx, (tpe, _)) in stack_inputs.iter().enumerate() {
+            if let Some(align) = asm.passed_by_address(*tpe) {
+                writeln!(method_defs, "RCL_ARG_BY_ADDRESS({}, {idx}, {align})", c_tpe(*tpe, asm))?;
+            }
+        }
         let locals: Vec<_> = def.iter_locals(asm).copied().collect();
         for (idx, (lname, local_type)) in locals.iter().enumerate() {
             // If the name of this local is found multiple times, use the L form.

@@ -1537,10 +1537,30 @@ impl Assembly {
         empty = empty.link_gc();
         empty
     }
+    /// The alignment above which a C function takes a value by its address: the most a C compiler aligns the
+    /// stack to at a call. gcc gives an argument more aligned than this a slot of that alignment, and tcc reads
+    /// such an argument from another slot than it was written to.
+    pub const STACK_ALIGN: u32 = 16;
+    /// The alignment of a type whose values a C function takes by their address, and nothing for any other
+    /// type. The function copies the value to bytes aligned as the type asks.
+    pub fn passed_by_address(&self, tpe: Type) -> Option<u32> {
+        let Type::ClassRef(class) = tpe else {
+            return None;
+        };
+        let align = self[self.class_ref_to_def(class)?].align()?.get();
+        (align > Self::STACK_ALIGN).then_some(align)
+    }
     pub fn fix_aligement(&mut self) {
+        let aligned_args = self
+            .class_defs
+            .values()
+            .any(|def| def.align().is_some_and(|align| align.get() > Self::STACK_ALIGN));
         let method_def_idxs: Box<[_]> = self.method_defs.keys().copied().collect();
         for method in method_def_idxs {
             let mut tmp_method = self.borrow_methoddef(method);
+            if aligned_args {
+                tmp_method.place_aligned_args(self);
+            }
             tmp_method.adjust_aligement(self);
             self.return_methoddef(method, tmp_method);
         }

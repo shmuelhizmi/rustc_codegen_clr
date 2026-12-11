@@ -169,6 +169,36 @@ pub(super) fn variable_name(name: &str) -> String {
         ident
     }
 }
+/// The C name of the parameter an argument of a function comes in.
+pub(super) fn arg_param(inputs: &[ArgDef], asm: &Assembly, arg: u32) -> String {
+    let (tpe, name) = inputs[arg as usize];
+    match name {
+        // The parameter of an argument that comes by its address holds that address, and has no name of Rust's.
+        _ if asm.passed_by_address(tpe).is_some() => format!("rcl_arg{arg}"),
+        Some(name) => variable_name(&asm[name]),
+        None => format!("A{arg}"),
+    }
+}
+/// The place an argument of a function is in: its parameter, and for an argument that came by its address the
+/// aligned copy `RCL_ARG_BY_ADDRESS` made of it.
+pub(super) fn arg_place(inputs: &[ArgDef], asm: &Assembly, arg: u32) -> String {
+    if asm.passed_by_address(inputs[arg as usize].0).is_some() {
+        format!("(*rcl_at{arg})")
+    } else {
+        arg_param(inputs, asm, arg)
+    }
+}
+/// An argument of a function: its type and its name.
+type ArgDef = (Type, Option<super::super::Interned<super::super::IString>>);
+/// The C type of a parameter of a function: the type of its value, or an address for a value more aligned than
+/// the stack.
+pub(super) fn param_c_type(tpe: Type, asm: &Assembly) -> String {
+    if asm.passed_by_address(tpe).is_some() {
+        "void*".into()
+    } else {
+        nonvoid_c_type(tpe, asm)
+    }
+}
 /// Finds the name of this local
 pub(super) fn local_name(locals: &[LocalDef], asm: &Assembly, loc: u32) -> String {
     // If the name of this local repeats, use the L form.

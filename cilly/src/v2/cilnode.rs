@@ -857,6 +857,14 @@ impl CILNode {
     }
 }
 impl CILNode {
+    /// Whether C writes this node as a place, something with an address, and not only as a value.
+    pub fn is_place(&self) -> bool {
+        match self {
+            CILNode::LdLoc(_) | CILNode::LdArg(_) | CILNode::LdStaticField(_) => true,
+            CILNode::LdInd { volatile, .. } => !volatile,
+            _ => false,
+        }
+    }
     /// Changes the node by applying the `map` closure to each node. This process is
     // The complexity of this function is unavoidable.
     #[allow(clippy::too_many_lines)]
