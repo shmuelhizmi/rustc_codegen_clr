@@ -1334,15 +1334,7 @@ int sigemptyset(void *set);
 int sigaction(int sig, void* act,
        void* oact); 
 int sigaltstack(void *new_ss, void* old_ss);
-// Unwind support
 union System_Exception {void* data_pointer;};
-#ifdef UNWIND_SUPPORTED
-_Thread_local unionSystem_Exception global_uwnind_exception;
-_Thread_local jmp_buf unwind_stack_top;
-#define RUST_THROW(arg) global_uwnind_exception = arg; longjump(unwind_stack_top,1);
-#define RUST_CATCH if(!setjump(fn_jump_buff)) {unwind_stack_top = fn_jump_buff;
-#define RUST_RETHROW if (fn_jump_buff == unwind_stack_top) abort(); longjump(fn_jump_buff);
-#else
 #if defined(RCL_UNIT) && !defined(MAIN_FILE)
 extern union System_Exception global_uwnind_exception;
 #else
@@ -1351,4 +1343,40 @@ union System_Exception global_uwnind_exception;
 #define RUST_THROW(arg) arg; abort();
 #define RUST_CATCH if(true){
 #define RUST_RETHROW abort();
+/* Unwinding. A panic does not jump. It leaves the exception it carries in a slot of its thread and returns, and
+   every function a panic can pass through looks at the slot after each call: it runs its cleanup and returns in
+   its turn, until a catch_unwind takes the exception out. What a function returns on that way is never read. */
+#if defined(RCL_UNIT) && !defined(MAIN_FILE)
+extern _Thread_local void *rcl_unwinding_exception;
+#else
+_Thread_local void *rcl_unwinding_exception;
 #endif
+static inline bool rcl_unwinding(void) { return rcl_unwinding_exception != 0; }
+/* Cleanup starts: the exception moves from the slot to the function that cleans up, so that the calls its
+   cleanup makes return as calls do. */
+static inline bool rcl_unwind_caught(void **exception)
+{
+    if (!rcl_unwinding_exception)
+        return false;
+    *exception = rcl_unwinding_exception;
+    rcl_unwinding_exception = 0;
+    return true;
+}
+/* Cleanup is over: the exception goes back to the slot and on to the caller. */
+static inline void rcl_unwind_resume(void *exception) { rcl_unwinding_exception = exception; }
+/* What `_Unwind_RaiseException` does here. */
+static inline void rcl_unwind_raise(void *exception) { rcl_unwinding_exception = exception; }
+static inline void rcl_unwind_terminate(void)
+{
+    fprintf(stderr, "panic in a function that cannot unwind\n");
+    abort();
+}
+static inline int32_t rcl_catch_unwind(void (*try_fn)(uint8_t *), uint8_t *data, void (*catch_fn)(uint8_t *, uint8_t *))
+{
+    void *exception;
+    try_fn(data);
+    if (!rcl_unwind_caught(&exception))
+        return 0;
+    catch_fn(data, (uint8_t *)exception);
+    return 1;
+}

@@ -462,6 +462,23 @@ pub fn call_inner<'tcx>(
             ctx,
         );
     }
+    if *crate::config::C_MODE && function_name == "_Unwind_RaiseException" {
+        // The unwinder's entry: here a panic unwinds by returning (see `crate::unwind`), so the exception is
+        // left where each caller looks, and what the unwinder would answer is never read.
+        let void_ptr = ctx.nptr(Type::Void);
+        let exception = handle_operand(&args[0].node, ctx).cast_ptr(void_ptr);
+        let raise = MethodRef::new(
+            *ctx.main_module(),
+            ctx.alloc_string("rcl_unwind_raise"),
+            ctx.sig([void_ptr], Type::Void),
+            MethodKind::Static,
+            vec![].into(),
+        );
+        return vec![V1Root::Call {
+            site: ctx.alloc_methodref(raise),
+            args: [exception].into(),
+        }];
+    }
     let mut signature = call_info.sig().clone();
     // Checks if function is "magic"
     if function_name.contains(CTOR_FN_NAME) {

@@ -245,6 +245,7 @@ pub fn add_fn<'tcx, 'asm, 'a: 'asm>(
         vec![]
     };
     let sig_idx = ctx.alloc_sig(sig.clone());
+    let mut unwinding = crate::unwind::Unwinding::new(mir, &mut locals, ctx);
     ctx.begin_temps(locals.len());
     // A block this instance can never enter (the arm of a branch on a constant that is known once the
     // generics are) is not lowered: rustc instantiates nothing such a block calls.
@@ -298,6 +299,9 @@ pub fn add_fn<'tcx, 'asm, 'a: 'asm>(
             let mut term_trees = terminator_to_ops(term, ctx).unwrap_or_else(|err| {
                 panic!("Could not compile terminator {term:?} because {err:?}")
             });
+            if let Some(unwinding) = unwinding.as_mut() {
+                unwinding.lower(term, &mut term_trees, ctx);
+            }
             locals.extend(ctx.take_temps().into_iter().map(|tpe| (None, tpe)));
             for tree in &mut term_trees {
                 let tmp = CILRoot::from_v1(tree.root(), ctx);
@@ -314,7 +318,8 @@ pub fn add_fn<'tcx, 'asm, 'a: 'asm>(
             }
             trees.extend(term_trees);
         }
-        let handler = entered
+        // In C a cleanup block is a block like any other, reached by a jump (see `crate::unwind`).
+        let handler = (entered && unwinding.is_none())
             .then(|| {
                 handler_for_block(
                     block_data,
@@ -326,7 +331,7 @@ pub fn add_fn<'tcx, 'asm, 'a: 'asm>(
             })
             .flatten();
         let block = BasicBlock::new(trees, u32::try_from(last_bb_id).unwrap(), handler);
-        if block_data.is_cleanup {
+        if block_data.is_cleanup && unwinding.is_none() {
             cleanup_bbs.push(block);
         } else {
             normal_bbs.push(block);
@@ -334,6 +339,9 @@ pub fn add_fn<'tcx, 'asm, 'a: 'asm>(
         //ops.extend(trees.iter().flat_map(|tree| tree.flatten()))
     }
 
+    if let Some(unwinding) = unwinding {
+        normal_bbs.extend(unwinding.blocks(mir, ctx));
+    }
     normal_bbs
         .iter_mut()
         .for_each(|bb| bb.resolve_exception_handlers(&cleanup_bbs));

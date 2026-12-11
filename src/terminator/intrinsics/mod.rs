@@ -726,9 +726,15 @@ pub fn handle_intrinsic<'tcx>(
             let try_fn = handle_operand(&args[0].node, ctx).cast_ptr(Type::FnPtr(try_ptr));
             let data_ptr = handle_operand(&args[1].node, ctx).cast_ptr(uint8_ptr);
             let catch_fn = handle_operand(&args[2].node, ctx).cast_ptr(Type::FnPtr(catch_ptr));
+            // In C the header has it: it calls the first function and looks whether a panic came back.
+            let name = if *crate::config::C_MODE {
+                "rcl_catch_unwind"
+            } else {
+                "catch_unwind"
+            };
             let catch_unwind = MethodRef::new(
                 *ctx.main_module(),
-                ctx.alloc_string("catch_unwind"),
+                ctx.alloc_string(name),
                 ctx.sig(
                     [Type::FnPtr(try_ptr), uint8_ptr, Type::FnPtr(catch_ptr)],
                     Type::Int(Int::I32),

@@ -142,6 +142,8 @@ mod utilis;
 
 pub mod config;
 mod unsize;
+/// Unwinding in C: a panic returns through its callers.
+mod unwind;
 // rustc functions used here.
 use cilly::{
     Assembly,
