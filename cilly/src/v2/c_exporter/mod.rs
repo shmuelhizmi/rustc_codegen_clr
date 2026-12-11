@@ -159,9 +159,10 @@ impl CExporter {
             .intersperse(",".into())
             .collect::<String>()
     }
+    /// Declares a function. `symbol` is the name the linker knows it by, when that is not its C name.
     fn export_method_decl(
         asm: &Assembly,
-        mref: &MethodRef,
+        (mref, symbol): (&MethodRef, Option<&str>),
         method_decls: &mut impl Write,
     ) -> std::io::Result<()> {
         let method_name = mref_to_name(mref, asm);
@@ -179,7 +180,10 @@ impl CExporter {
             let owner = nonvoid_c_type(Type::ClassRef(mref.class()), asm);
             inputs = format!("{owner},{inputs}")
         }
-        writeln!(method_decls, "{output} {method_name}({inputs});")
+        match symbol {
+            Some(symbol) => writeln!(method_decls, "{output} {method_name}({inputs}) __asm__(\"{symbol}\");"),
+            None => writeln!(method_decls, "{output} {method_name}({inputs});"),
+        }
     }
     #[allow(clippy::too_many_arguments)]
     fn binop_to_string(
@@ -1458,8 +1462,13 @@ impl CExporter {
             let is_extern = def.resolved_implementation(asm).is_extern();
             self.export_method_def(asm, &def, method_defs, method_decls)?;
             if !is_extern {
-                write!(method_decls, "{}", self.storage(asm, &def))?;
-                Self::export_method_decl(asm, mref, method_decls)?;
+                let storage = self.storage(asm, &def);
+                write!(method_decls, "{storage}")?;
+                // The other objects name a function by its symbol. A function with a vector in its signature
+                // has a C name that says so after the symbol, and is defined under the symbol alone.
+                let symbol: &str = &asm[def.name()];
+                let named = self.unit && storage != "static " && mref_to_name(mref, asm) != symbol;
+                Self::export_method_decl(asm, (mref, named.then_some(symbol)), method_decls)?;
             }
         }
         defined_types.insert(defid);
