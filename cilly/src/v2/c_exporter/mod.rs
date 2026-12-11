@@ -1698,10 +1698,11 @@ fn call_entry(out: &mut impl Write, asm: &Assembly) -> Result<(), std::io::Error
     Ok(())
 }
 impl CExporter {
-    /// Exports `asm`, one crate compiled on its own, to the C file `c_path` and compiles that to `object`.
-    /// The object of a program's own crate holds `main` and the part of the runtime a program has once.
+    /// Exports `asm`, one codegen unit named `name`, to the C file `c_path` and compiles that to `object`.
+    /// The unit that holds `main` holds the part of the runtime a program has once.
     pub fn export_unit(
         asm: &Assembly,
+        name: &str,
         c_path: &Path,
         object: &Path,
         debug: bool,
@@ -1714,9 +1715,7 @@ impl CExporter {
         exporter.export_to_write(asm, &mut c_out, !is_main, false)?;
         c_out.flush()?;
         drop(c_out);
-        let krate = c_path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
-        let krate = krate.split(['-', '.']).next().unwrap_or_default();
-        crate::utilis::record_timing(&format!("{krate}/write_c"), phase);
+        crate::utilis::record_timing(&format!("{name}/write_c"), phase);
         let phase = std::time::Instant::now();
         let mut cmd = std::process::Command::new(Self::c_compiler());
         cmd.arg("-DRCL_UNIT");
@@ -1740,7 +1739,7 @@ impl CExporter {
             cmd.arg(if *NO_OPT { "-O0" } else { "-O2" });
         }
         let out = cmd.output()?;
-        crate::utilis::record_timing(&format!("{krate}/compile_c"), phase);
+        crate::utilis::record_timing(&format!("{name}/compile_c"), phase);
         if out.status.success() {
             return Ok(());
         }

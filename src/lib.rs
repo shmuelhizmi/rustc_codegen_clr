@@ -144,6 +144,8 @@ pub mod config;
 mod unsize;
 /// Unwinding in C: a panic returns through its callers.
 mod unwind;
+/// One object for each codegen unit, through the compiler's own driver.
+mod units;
 // rustc functions used here.
 use cilly::{
     Assembly,
@@ -186,8 +188,12 @@ impl CodegenBackend for MyBackend {
     fn provide(&self, providers: &mut rustc_middle::util::Providers) {
         providers.queries.check_mono_item = |_, _| {};
     }
-    /// Compiles a crate, and returns its in-memory representaion as a .NET assembly.
+    /// Lowers a crate. A program whose crates are each compiled to objects goes through the compiler's own
+    /// driver, one codegen unit at a time (`units`); any other becomes one assembly, held in memory.
     fn codegen_crate<'a>(&self, tcx: TyCtxt<'_>) -> Box<dyn Any> {
+        if *config::C_OBJECTS {
+            return Box::new(rustc_codegen_ssa::base::codegen_crate(units::Units, tcx));
+        }
         let phase = std::time::Instant::now();
         let cgus = tcx.collect_and_partition_mono_items(());
         let krate = tcx.crate_name(rustc_span::def_id::LOCAL_CRATE);
@@ -197,64 +203,27 @@ impl CodegenBackend for MyBackend {
         let mut asm = Assembly::default();
         asm.set_crate_salt(tcx.stable_crate_id(rustc_span::def_id::LOCAL_CRATE).as_u64());
         let _ = cilly::utilis::get_environ(&mut asm);
-
-        if *config::C_OBJECTS {
-            asm.set_unit();
-        }
         // An item every codegen unit has its own copy of is compiled once.
         let mut added = rustc_data_structures::fx::FxHashSet::default();
         for cgu in cgus.codegen_units {
-            for (item, data) in cgu.items() {
+            for (item, _) in cgu.items() {
                 if !added.insert(*item) || assembly::is_c_runtime_function(*item, tcx) {
                     continue;
                 }
                 assembly::add_item(&mut asm, *item, tcx).expect("Could not add function");
-                if asm.is_unit() {
-                    assembly::set_linkage(&mut asm, *item, data.linkage, tcx);
-                }
             }
         }
-
-        if let Some((main_def, rustc_session::config::EntryFnType::Main { sigpipe })) =
-            tcx.entry_fn(())
-        {
-            let penv = rustc_middle::ty::TypingEnv::fully_monomorphized();
-            let main = rustc_middle::ty::Instance::mono(tcx, main_def);
-            let mut ctx = MethodCompileCtx::new(tcx, None, main, &mut asm);
-            let main_ref = entry_method(main, &mut ctx);
-            let start = tcx
-                .lang_items()
-                .start_fn()
-                .filter(|start| {
-                    *config::C_OBJECTS || (*config::C_MODE && has_backend_code(tcx, start.krate))
-                });
-            if let Some(start) = start {
-                // A C program starts as a native one does: `lang_start`, instantiated for what `main` returns,
-                // sets the runtime up, runs `main` and turns its result into the exit code. A standard library
-                // some other backend built has no `lang_start` for this one to call: `main` is called directly.
-                let main_ret = tcx.fn_sig(main_def).no_bound_vars().unwrap().output();
-                let main_ret = tcx.normalize_erasing_regions(
-                    penv,
-                    rustc_middle::ty::Unnormalized::new_wip(main_ret.no_bound_vars().unwrap()),
-                );
-                let start = rustc_middle::ty::Instance::expect_resolve(
-                    tcx,
-                    penv,
-                    start,
-                    tcx.mk_args(&[main_ret.into()]),
-                    rustc_span::DUMMY_SP,
-                );
-                let start_ref = entry_method(start, &mut ctx);
-                cilly::entrypoint::start_wrapper(start_ref, main_ref, sigpipe, &mut asm);
-            } else {
-                cilly::entrypoint::wrapper(main_ref, &mut asm);
-            }
-        }
-        if asm.is_unit() {
-            add_allocator_shim(&mut asm, tcx);
-        }
+        units::add_entry(&mut asm, tcx);
         cilly::utilis::record_timing(&format!("{krate}/lower"), phase);
         Box::new(asm)
+    }
+
+    /// The compiler's driver is given no part of a crate to optimise across its units: each is a C file.
+    fn init(&mut self, _: &EarlySession) -> rustc_session::CodegenBackendInit {
+        rustc_session::CodegenBackendInit {
+            thin_lto_supported: false,
+            ..Default::default()
+        }
     }
 
     fn target_config(&self, sess: &EarlySession) -> rustc_codegen_ssa::TargetConfig {
@@ -285,77 +254,56 @@ impl CodegenBackend for MyBackend {
             has_reliable_f128_math: false,
         }
     }
-    /// Saves an in-memory assemably to codegen specific IR in a .bc file.
+    /// Ends the lowering of a crate: waits for the objects of its codegen units, or saves the one assembly of
+    /// a crate that is linked as a whole to a .bc file.
     fn join_codegen(
         &self,
         ongoing_codegen: Box<dyn Any>,
         sess: &Session,
-        _incr_comp_session: Option<&IncrCompSession>,
+        incr_comp_session: Option<&IncrCompSession>,
         outputs: &OutputFilenames,
         crate_info: &CrateInfo,
     ) -> (CompiledModules, WorkProductMap) {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            use std::io::Write;
-            let asm = *ongoing_codegen
-                .downcast::<Assembly>()
-                .expect("in join_codegen: ongoing_codegen is not an Assembly");
-            let asm_name = "";
-            let serialized_asm_path = outputs.temp_path_for_cgu(OutputType::Bitcode, asm_name);
-            //std::fs::create_dir_all(&serialized_asm_path).expect("Could not create the directory temporary files are supposed to be in.");
-
-            let mut asm_out = std::fs::File::create(&serialized_asm_path).expect(
-                "Could not create the temporary files necessary for building the assembly!",
-            );
-            let krate = crate_info.local_crate_name.to_string();
-            let phase = std::time::Instant::now();
-            let mut v2 = cilly::Assembly::from_v1(&asm);
-            v2.opt(&mut v2.fuel_from_env());
-            cilly::utilis::record_timing(&format!("{krate}/opt"), phase);
-            let phase = std::time::Instant::now();
-            v2.typecheck();
-            cilly::utilis::record_timing(&format!("{krate}/typecheck"), phase);
-            let object = if v2.is_unit() {
-                // The crate becomes an object file here, and the native linker links the program.
-                drop(asm_out);
-                let object = outputs.temp_path_for_cgu(OutputType::Object, asm_name);
-                let phase = std::time::Instant::now();
-                cilly::builtins::unit::finish(&mut v2);
-                cilly::utilis::record_timing(&format!("{krate}/finish"), phase);
-                let debug = sess.opts.debuginfo != rustc_session::config::DebugInfo::None;
-                cilly::c_exporter::CExporter::export_unit(
-                    &v2,
-                    &object.with_extension("c"),
-                    &object,
-                    debug,
-                )
-                .unwrap_or_else(|err| sess.dcx().fatal(format!("{err}")));
-                object
-            } else {
-                asm_out
-                    .write_all(
-                        &postcard::to_stdvec(&v2)
-                            .expect("Could not serialize the tmp assembly file!"),
-                    )
-                    .expect("Could not save the tmp assembly file!");
-                serialized_asm_path
-            };
-            let modules = vec![CompiledModule {
-                name: asm_name.into(),
-                kind: ModuleKind::Regular,
-                object: Some(object),
-                global_asm_object: None,
-                bytecode: None,
-                dwarf_object: None,
-                llvm_ir: None,
-                assembly: None,
-            }];
-            let compiled_modules = CompiledModules {
-                modules,
-                allocator_module: None,
-            };
-            (compiled_modules, WorkProductMap::default())
-        }))
-        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        use std::io::Write;
+        let ongoing_codegen = match ongoing_codegen
+            .downcast::<rustc_codegen_ssa::back::write::OngoingCodegen<units::Units>>()
+        {
+            Ok(units) => return units.join(sess, incr_comp_session, crate_info),
+            Err(assembly) => assembly,
+        };
+        let asm = *ongoing_codegen
+            .downcast::<Assembly>()
+            .expect("in join_codegen: ongoing_codegen is not an Assembly");
+        let asm_name = "";
+        let serialized_asm_path = outputs.temp_path_for_cgu(OutputType::Bitcode, asm_name);
+        let mut asm_out = std::fs::File::create(&serialized_asm_path)
+            .expect("Could not create the temporary files necessary for building the assembly!");
+        let krate = crate_info.local_crate_name.to_string();
+        let phase = std::time::Instant::now();
+        let mut v2 = cilly::Assembly::from_v1(&asm);
+        v2.opt(&mut v2.fuel_from_env());
+        cilly::utilis::record_timing(&format!("{krate}/opt"), phase);
+        let phase = std::time::Instant::now();
+        v2.typecheck();
+        cilly::utilis::record_timing(&format!("{krate}/typecheck"), phase);
+        asm_out
+            .write_all(&postcard::to_stdvec(&v2).expect("Could not serialize the tmp assembly file!"))
+            .expect("Could not save the tmp assembly file!");
+        let modules = vec![CompiledModule {
+            name: asm_name.into(),
+            kind: ModuleKind::Regular,
+            object: Some(serialized_asm_path),
+            global_asm_object: None,
+            bytecode: None,
+            dwarf_object: None,
+            llvm_ir: None,
+            assembly: None,
+        }];
+        let compiled_modules = CompiledModules {
+            modules,
+            allocator_module: None,
+        };
+        (compiled_modules, WorkProductMap::default())
     }
     /// Collects all the files emmited by the codegen for a specific crate, and turns them into a .rlib file containg the serialized assembly IR and metadata.
     fn link(
@@ -459,39 +407,4 @@ fn has_backend_code(tcx: TyCtxt<'_>, krate: rustc_span::def_id::CrateNum) -> boo
         }
     }
     false
-}
-
-/// The allocator shim of a program whose crates are each compiled on their own: the functions the standard
-/// library allocates through, handed on to the default allocator, in the object of the crate rustc asks it of.
-fn add_allocator_shim(asm: &mut Assembly, tcx: TyCtxt<'_>) {
-    use rustc_ast::expand::allocator::{
-        default_fn_name, global_fn_name, AllocatorTy, NO_ALLOC_SHIM_IS_UNSTABLE,
-    };
-    use rustc_symbol_mangling::mangle_internal_symbol;
-    let Some(kind) = rustc_codegen_ssa::base::allocator_kind_for_codegen(tcx) else {
-        return;
-    };
-    for method in rustc_codegen_ssa::base::allocator_shim_contents(tcx, kind) {
-        let words = method
-            .inputs
-            .iter()
-            .map(|input| match input.ty {
-                AllocatorTy::Layout => 2,
-                _ => 1,
-            })
-            .sum();
-        asm.add_forwarder(cilly::asm::Forwarder {
-            symbol: mangle_internal_symbol(tcx, &global_fn_name(method.name)),
-            target: Some(mangle_internal_symbol(tcx, &default_fn_name(method.name))),
-            words,
-            returns: matches!(method.output, AllocatorTy::ResultPtr),
-        });
-    }
-    // The marker a program calls to say it relies on this shim.
-    asm.add_forwarder(cilly::asm::Forwarder {
-        symbol: mangle_internal_symbol(tcx, NO_ALLOC_SHIM_IS_UNSTABLE),
-        target: None,
-        words: 0,
-        returns: false,
-    });
 }

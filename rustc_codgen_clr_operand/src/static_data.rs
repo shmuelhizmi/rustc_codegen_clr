@@ -24,20 +24,21 @@ use rustc_span::def_id::DefId;
 
 pub fn add_static(def_id: DefId, ctx: &mut MethodCompileCtx<'_, '_>) -> Interned<CILNode> {
     let main_module_id = ctx.main_module();
-    if ctx.is_unit() && (!def_id.is_local() || ctx.tcx().is_foreign_item(def_id)) {
-        // Another object of the program defines and initialises it.
-        let symbol = ctx
-            .tcx()
-            .symbol_name(Instance::new_raw(def_id, List::empty()))
-            .to_string();
+    let symbol = ctx
+        .tcx()
+        .symbol_name(Instance::new_raw(def_id, List::empty()))
+        .to_string();
+    let name = ctx.alloc_string(symbol.clone());
+    if ctx.is_unit() && !ctx.defines_static(name) {
+        // Another object of the program defines and initialises it: another crate's, or the one of this crate
+        // the static is an item of.
         let thread_local = ctx
             .tcx()
             .codegen_fn_attrs(def_id)
             .flags
             .contains(rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags::THREAD_LOCAL);
         let tpe = ctx.type_from_cache(static_ty(def_id, ctx.tcx()));
-        let sfld = ctx.add_static(tpe, symbol.clone(), thread_local, main_module_id, None, false);
-        let name = ctx.alloc_string(symbol);
+        let sfld = ctx.add_static(tpe, symbol, thread_local, main_module_id, None, false);
         ctx.declare_foreign_static(name);
         let ptr = ctx.alloc_node(CILNode::LdStaticFieldAddress(sfld));
         return ctx.cast_ptr(ptr, Int::U8);
@@ -53,12 +54,6 @@ pub fn add_static(def_id: DefId, ctx: &mut MethodCompileCtx<'_, '_>) -> Interned
     let tpe = ctx.type_from_cache(ty);
     assert_eq!(align, align_of(ty, ctx.tcx()));
     assert!(ty.is_sized(ctx.tcx(), TypingEnv::fully_monomorphized()));
-    let symbol: String = ctx
-        .tcx()
-        .symbol_name(Instance::new_raw(def_id, List::empty()))
-        .to_string();
-
-    let name = ctx.alloc_string(symbol.clone());
     // The first use of a static makes its initialiser. Statics can point at each other in a circle, so one is met
     // again while its own initialiser is made: it is in the module by then, and only its address is wanted.
     let met = ctx.class_mut(main_module_id).has_static_field(name, tpe);

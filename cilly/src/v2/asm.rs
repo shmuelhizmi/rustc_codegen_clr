@@ -61,6 +61,8 @@ pub struct Unit {
     foreign_statics: FxHashSet<Interned<IString>>,
     /// The functions this object defines by handing its arguments on to another.
     forwarders: Vec<Forwarder>,
+    /// The statics of the crate this object defines: any other is another object's.
+    defined_statics: FxHashSet<Interned<IString>>,
 }
 /// A function defined by handing its arguments on: `symbol(words...)` calls `target(words...)`, or does nothing
 /// when it has no target. Every argument is one machine word, and so is the result when there is one.
@@ -548,6 +550,15 @@ impl Assembly {
     pub fn export_static(&mut self, name: Interned<IString>) {
         self.unit_mut().exported_statics.insert(name);
     }
+    /// This object defines the crate's static `name`.
+    pub fn define_static(&mut self, name: Interned<IString>) {
+        self.unit_mut().defined_statics.insert(name);
+    }
+    /// Whether this object is the one that defines the crate's static `name`.
+    #[must_use]
+    pub fn defines_static(&self, name: Interned<IString>) -> bool {
+        (self.unit.as_ref()).is_some_and(|unit| unit.defined_statics.contains(&name))
+    }
     /// Another object defines the static `name`.
     pub fn declare_foreign_static(&mut self, name: Interned<IString>) {
         self.unit_mut().foreign_statics.insert(name);
@@ -941,7 +952,7 @@ impl Assembly {
     pub fn save_tmp<W: std::io::Write>(&self, w: &mut W) -> std::io::Result<()> {
         w.write_all(&postcard::to_stdvec(&self).unwrap())
     }
-    pub(crate) fn rust_void(&mut self) -> ClassDefIdx {
+    pub fn rust_void(&mut self) -> ClassDefIdx {
         let rust_void = self.alloc_string("RustVoid");
         self.class_def(ClassDef::new(
             rust_void,

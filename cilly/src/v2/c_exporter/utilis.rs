@@ -3,7 +3,6 @@ use crate::utilis::encode;
 use super::super::{asm::MAIN_MODULE, method::LocalDef, Assembly, Float, Int, MethodRef, Type};
 
 use fxhash::{hash64, FxHashMap, FxHashSet, FxHasher};
-use std::sync::RwLock;
 
 /// Foreign functions whose declaration a system header of the C header gives and whose prototype from a Rust
 /// declaration does not agree with it: they are called under their own name, through the header's declaration.
@@ -105,7 +104,12 @@ pub(crate) fn is_header_declared(name: &str) -> bool {
 /// same function. A name the program has more than once (declared with two types, or declared and also defined:
 /// a crate with a `#[global_allocator]` defines `__rust_dealloc` and calls it as `alloc` declares it) stands
 /// for one type alone in C, so each declaration of such a name gets a C name of its own, with a number after it.
-static DECLARED_EXTERNS: RwLock<Option<FxHashMap<ExternKey, Option<u32>>>> = RwLock::new(None);
+///
+/// They are those of the assembly the thread is exporting: each thread exports one at a time.
+thread_local! {
+    static DECLARED_EXTERNS: std::cell::RefCell<Option<FxHashMap<ExternKey, Option<u32>>>> =
+        const { std::cell::RefCell::new(None) };
+}
 type ExternKey = (
     super::super::Interned<super::super::IString>,
     super::super::Interned<super::super::FnSig>,
@@ -128,12 +132,12 @@ pub(super) fn set_declared_externs(asm: &Assembly) {
             ((def.name(), def.sig()), number)
         })
         .collect();
-    *DECLARED_EXTERNS.write().unwrap() = Some(externs);
+    DECLARED_EXTERNS.with(|declared| *declared.borrow_mut() = Some(externs));
 }
 /// The C name of a foreign function the program declares itself, and nothing for any other function.
 fn declared_extern_name(mref: &MethodRef, mname: &str) -> Option<String> {
-    let externs = DECLARED_EXTERNS.read().unwrap();
-    let number = externs.as_ref()?.get(&(mref.name(), mref.sig()))?;
+    let number = DECLARED_EXTERNS
+        .with(|declared| declared.borrow().as_ref()?.get(&(mref.name(), mref.sig())).copied())?;
     Some(match number {
         Some(number) => format!("{EXTERN_PREFIX}{mname}_{number}"),
         None => format!("{EXTERN_PREFIX}{mname}"),
