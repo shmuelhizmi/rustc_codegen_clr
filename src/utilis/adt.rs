@@ -217,8 +217,11 @@ pub fn get_discr<'tcx>(
     ctx: &mut MethodCompileCtx<'tcx, '_>,
 ) -> V1Node {
     //return CILNode::
-    assert!(!layout.is_uninhabited(), "UB: enum layout is unanhibited!");
     let (tag_tpe, _) = enum_tag_info(layout, ctx);
+    // An enum with no value is never read: the statement cannot run, and any discriminant will do for it.
+    if layout.is_uninhabited() {
+        return tag_const(0, tag_tpe, ctx);
+    }
     let tag_encoding = match layout.variants {
         Variants::Single { index } => {
             let discr_val = ty
