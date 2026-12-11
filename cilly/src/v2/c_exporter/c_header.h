@@ -385,7 +385,8 @@ int execvp(void *file, void *argv);
 
 #define System_Exception__ctor14System_Runtime16System_Exceptionsv
 #define System_Exception__ctorp14System_Runtime16System_Exceptionsv
-#define System_Exception__ctorp14System_Runtime16System_Exceptionstv
+/* An exception made with a message is thrown where the program cannot go on: the message says why it ends. */
+#define System_Exception__ctorp14System_Runtime16System_Exceptionstv(message) fprintf(stderr, "%s\n", message)
 #ifndef NO_FLOAT
 static inline float System_Single_Clampf32f32f32f32(float d, float min, float max)
 {
