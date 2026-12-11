@@ -3,13 +3,15 @@
 //! reads zero, which says a processor with no optional feature. A crate that asks before it uses vector
 //! instructions then takes its plain code. `lock not` on a word in memory, which crates run as a cheap full
 //! memory barrier, is a function of the C header, and so is `syscall`, which goes through the C library's
-//! function of that name. Any other instruction ends the program where it is reached.
+//! function of that name. Assembly with no instruction at all, which crates write to keep a value from the
+//! optimiser, only hands each value it takes to where it gives it back. Any other instruction ends the program
+//! where it is reached.
 use crate::assembly::MethodCompileCtx;
 use cilly::{
     cil_node::V1Node, cil_root::V1Root, cil_tree::CILTree, cilnode::MethodKind, Const, Int, MethodRef, Type,
 };
 use rustc_ast::InlineAsmTemplatePiece;
-use rustc_codegen_clr_place::place_address;
+use rustc_codegen_clr_place::{place_address, place_set};
 use rustc_codegen_clr_type::GetTypeExt;
 use rustc_codgen_clr_operand::handle_operand;
 use rustc_middle::mir::{BasicBlock, InlineAsmOperand};
@@ -34,6 +36,13 @@ pub fn inline_asm<'tcx>(
         .filter(|word| !word.is_empty())
         .collect();
     let mut trees: Vec<CILTree> = Vec::new();
+    if without_comments(&text).trim().is_empty() {
+        if let Some(moves) = pass_through(operands, ctx) {
+            trees.extend(moves.into_iter().map(CILTree::from));
+            trees.push(continue_at(targets, ctx));
+            return trees;
+        }
+    }
     if let Some(flip) = lock_not(&words, operands, ctx) {
         trees.push(flip.into());
         trees.push(continue_at(targets, ctx));
@@ -74,6 +83,46 @@ pub fn inline_asm<'tcx>(
     }
     trees.push(continue_at(targets, ctx));
     trees
+}
+/// The assembly's text without its comments: `/* */`, and `//`, `#` or `;` to the end of a line.
+fn without_comments(text: &str) -> String {
+    let mut kept = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("/*") {
+        kept.push_str(&rest[..start]);
+        rest = rest[start + 2..].split_once("*/").map_or("", |(_, after)| after);
+    }
+    kept.push_str(rest);
+    kept.lines()
+        .map(|line| line.split(['#', ';']).next().unwrap_or(""))
+        .map(|line| line.split("//").next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+/// What assembly with no instruction does: a register that is both read and written keeps its value, so the
+/// value goes to where the register is stored afterwards. None when an operand is of another kind.
+fn pass_through<'tcx>(
+    operands: &[InlineAsmOperand<'tcx>],
+    ctx: &mut MethodCompileCtx<'tcx, '_>,
+) -> Option<Vec<V1Root>> {
+    let mut moves = Vec::new();
+    for operand in operands {
+        match operand {
+            InlineAsmOperand::In { .. } | InlineAsmOperand::Const { .. } => {}
+            InlineAsmOperand::InOut {
+                in_value,
+                out_place,
+                ..
+            } => {
+                let value = handle_operand(in_value, ctx);
+                if let Some(place) = out_place {
+                    moves.push(place_set(place, value, ctx));
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(moves)
 }
 /// The jump to where the code after the assembly is. Assembly that says it does not return has no such place:
 /// the program ends if it returns all the same.
