@@ -390,23 +390,36 @@ struct Written {
     after: String,
 }
 impl Written {
-    /// A value handed to the function: its parameter's name. A vector comes by its address, so that the function
-    /// is called the same way whatever a vector is in C.
-    fn value<'tcx>(&mut self, value: &rustc_middle::mir::Operand<'tcx>, ctx: &mut MethodCompileCtx<'tcx, '_>) -> (String, u64) {
+    /// A value handed to the function: where it is, as C says it, and its size. A pointer comes as a pointer to
+    /// nothing and a vector by its address, so that the function names no type of the program and can be
+    /// compiled apart from it. None for a value of a type no register holds.
+    fn value<'tcx>(
+        &mut self,
+        value: &rustc_middle::mir::Operand<'tcx>,
+        ctx: &mut MethodCompileCtx<'tcx, '_>,
+    ) -> Option<(String, u64)> {
         let ty = ctx.monomorphize(value.ty(ctx.body(), ctx.tcx()));
         let size = ctx.layout_of(ty).size.bytes();
         let tpe = ctx.type_from_cache(ty);
         let param = format!("A{}", self.params.len());
-        if matches!(tpe, Type::SIMDVector(_)) {
-            let void_ptr = ctx.nptr(Type::Void);
-            self.params.push(void_ptr);
-            self.args.push(operand_address(value, ctx).cast_ptr(void_ptr));
-            (param, size)
-        } else {
-            self.params.push(tpe);
-            self.args.push(handle_operand(value, ctx));
-            (format!("&{param}"), size)
+        let void_ptr = ctx.nptr(Type::Void);
+        match tpe {
+            Type::SIMDVector(_) => {
+                self.params.push(void_ptr);
+                self.args.push(operand_address(value, ctx).cast_ptr(void_ptr));
+                return Some((param, size));
+            }
+            Type::Ptr(_) | Type::Ref(_) | Type::FnPtr(_) => {
+                self.params.push(void_ptr);
+                self.args.push(handle_operand(value, ctx).cast_ptr(void_ptr));
+            }
+            Type::Int(_) | Type::Float(_) => {
+                self.params.push(tpe);
+                self.args.push(handle_operand(value, ctx));
+            }
+            _ => return None,
         }
+        Some((format!("&{param}"), size))
     }
     /// The place a result is stored in: the name of the parameter that holds its address.
     fn place<'tcx>(&mut self, place: &rustc_middle::mir::Place<'tcx>, ctx: &mut MethodCompileCtx<'tcx, '_>) -> (String, u64) {
@@ -463,7 +476,7 @@ fn gnu_asm<'tcx>(
         named.push(match operand {
             InlineAsmOperand::In { reg, value } => {
                 let seat = Seat::of(*reg)?;
-                let from = written.value(value, ctx);
+                let from = written.value(value, ctx)?;
                 written.seat(idx, &seat, (Some(from), None), false)?;
                 Some(Ok(seat))
             }
@@ -489,7 +502,7 @@ fn gnu_asm<'tcx>(
             }
             InlineAsmOperand::InOut { reg, in_value, out_place, .. } => {
                 let seat = Seat::of(*reg)?;
-                let from = written.value(in_value, ctx);
+                let from = written.value(in_value, ctx)?;
                 // A register that is read and then only overwritten is still written to.
                 let to = match out_place {
                     Some(place) => written.place(place, ctx),
@@ -539,7 +552,15 @@ fn gnu_asm<'tcx>(
          typedef char rcl_asm_v16 __attribute__((vector_size(16), may_alias));\n{before}{seated}\
          __asm__ {volatile}(\"{text}\" : {outputs} : {inputs} : {clobbers});\n{unseated}{after}{unreachable}#endif"
     );
-    let name = format!("rcl_asm_{}", cilly::utilis::encode(cilly::calculate_hash(&body)));
+    // The name says the whole function, which other crates can hold too: the program keeps one of each.
+    let kinds: Vec<String> = (params.iter())
+        .map(|param| match param {
+            Type::Int(int) => format!("{int:?}"),
+            Type::Float(float) => format!("{float:?}"),
+            _ => "pointer".into(),
+        })
+        .collect();
+    let name = format!("rcl_asm_{}", cilly::utilis::encode(cilly::calculate_hash(&(&body, kinds))));
     let (name, sig) = (ctx.alloc_string(name), ctx.sig(params, Type::Void));
     let main = *ctx.main_module();
     let lib = ctx.alloc_string(format!("{}{body}", cilly::C_BODY_LIB));

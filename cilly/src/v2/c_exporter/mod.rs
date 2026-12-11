@@ -54,6 +54,9 @@ pub struct CExporter {
     /// The definitions of the statics that are data. They follow the declarations of the functions, which they
     /// can point to.
     data_defs: Vec<u8>,
+    /// The functions written in C that this unit's compiler cannot compile (`beside`): a file of their own, which
+    /// the optimising compiler compiles to an object that is made one with the unit's.
+    beside: Vec<u8>,
 }
 /// The C compiler of this crate, when it is not the one `CC` names.
 static FAST_COMPILER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -72,6 +75,12 @@ impl CExporter {
     }
     pub fn is_tcc() -> bool {
         Self::c_compiler().contains("tcc")
+    }
+    /// The optimising compiler, when this crate's own is a fast one that is not it. Assembly is written for it:
+    /// tcc has no assembler for Intel syntax or for vector instructions.
+    fn compiler_of_assembly() -> Option<String> {
+        let optimising = std::env::var("CC").unwrap_or("cc".to_owned());
+        (Self::is_tcc() && !optimising.contains("tcc")).then_some(optimising)
     }
     /// Whether the C compiler compiles `_Thread_local` itself, found by compiling one line with it, once.
     /// tcc does since 2026; an older tcc falls back to the shared `.tbss` copy in `c_header.h`.
@@ -127,6 +136,7 @@ impl CExporter {
             sections: 0,
             section_shared_by: 1,
             data_defs: vec![],
+            beside: vec![],
         }
     }
     /// What goes before the definition of a function of an assembly compiled on its own, so that it has a section
@@ -1235,6 +1245,15 @@ impl CExporter {
                         .map(|(idx, tpe)| format!("{} A{idx}", param_c_type(*tpe, asm)))
                         .intersperse(",".into())
                         .collect::<String>();
+                    if self.unit && Self::compiler_of_assembly().is_some() {
+                        // Each unit that holds the same assembly has the function; the program keeps one.
+                        writeln!(method_decls, "{output} {method_name}({params});")?;
+                        writeln!(
+                            self.beside,
+                            "__attribute__((weak, visibility(\"hidden\"))) {output} {method_name}({params}){{\n{body}\n}}"
+                        )?;
+                        return Ok(());
+                    }
                     writeln!(method_decls, "static {output} {method_name}({params});")?;
                     writeln!(method_defs, "static {output} {method_name}({params}){{\n{body}\n}}")?;
                     return Ok(());
@@ -1913,7 +1932,10 @@ impl CExporter {
         }
         // What the build asks of the C compiler comes last, and so over what is asked here.
         cmd.args(env_c_args());
-        let out = cmd.output()?;
+        let mut out = cmd.output()?;
+        if out.status.success() && !exporter.beside.is_empty() {
+            out = Self::add_beside(&exporter.beside, c_path, object)?;
+        }
         crate::utilis::record_timing(&format!("{name}/compile_c"), phase);
         if out.status.success() {
             // The C of a program is several times the size of its objects, and only a failure is read from it.
@@ -1926,6 +1948,32 @@ impl CExporter {
             "the C compiler failed: {cmd:?}\n{}",
             String::from_utf8_lossy(&out.stderr)
         )))
+    }
+    /// Compiles the functions of `beside` with the optimising compiler and makes their object one with `object`,
+    /// the unit's own. Gives the output of the step that failed, or of the last.
+    fn add_beside(beside: &[u8], c_path: &Path, object: &Path) -> std::io::Result<std::process::Output> {
+        let (source, own) = (c_path.with_extension("beside.c"), object.with_extension("own.o"));
+        let compiled = object.with_extension("beside.o");
+        let mut text = b"#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n".to_vec();
+        text.extend(beside);
+        std::fs::write(&source, text)?;
+        let compiler = Self::compiler_of_assembly().unwrap_or_else(Self::c_compiler);
+        let mut out = std::process::Command::new(compiler)
+            .args(["-fPIC", "-O1", "-ffunction-sections", "-c"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&compiled)
+            .output()?;
+        if out.status.success() {
+            std::fs::rename(object, &own)?;
+            out = std::process::Command::new("ld").arg("-r").args([&own, &compiled]).arg("-o").arg(object).output()?;
+        }
+        if out.status.success() {
+            for file in [&source, &own, &compiled] {
+                std::fs::remove_file(file)?;
+            }
+        }
+        Ok(out)
     }
     /// tcc's runtime library, from the directory tcc says it is installed in.
     fn tcc_runtime() -> Option<std::path::PathBuf> {
