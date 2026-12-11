@@ -1776,6 +1776,7 @@ impl CExporter {
             }
         } else {
             cmd.args(["-Wno-address-of-packed-member", "-Wno-unused-function"]);
+            cmd.args(RUST_RULES);
             cmd.arg(if *NO_OPT { "-O0" } else { "-O2" });
         }
         let out = cmd.output()?;
@@ -1860,7 +1861,8 @@ impl CExporter {
                 "-O0",
             ]);
         } else if !*NO_OPT {
-            cmd.arg("-Ofast");
+            cmd.args(RUST_RULES);
+            cmd.arg("-O2");
         } else {
             cmd.arg("-O0");
         };
@@ -1915,6 +1917,10 @@ impl CExporter {
     }
 }
 
+/// What an optimising C compiler has to be told, because C leaves it undefined and Rust defines it: memory is
+/// read through a pointer of any type, and integers wrap. (`-Ofast` would add what Rust forbids: floats that are
+/// assumed never to be NaN or infinite.)
+const RUST_RULES: [&str; 2] = ["-fno-strict-aliasing", "-fwrapv"];
 fn env_c_args() -> Vec<String> {
     let Ok(var) = std::env::var("CFLAGS") else {
         return vec![];
