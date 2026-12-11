@@ -1141,11 +1141,20 @@ impl CExporter {
             }
             CILRoot::SetField(info) => {
                 let (field, addr, value) = info.as_ref();
+                let apart = overlapping_copy(asm, *addr, *value);
                 let addr_str = Self::node_to_string(asm[*addr].clone(), asm, locals, inputs, sig)?;
                 let value = Self::node_to_string(asm[*value].clone(), asm, locals, inputs, sig)?;
+                let (before, value, after) = match apart {
+                    Some(tpe) => (
+                        format!("{{ {} rcl_copy = ({value}); ", c_tpe(tpe, asm)),
+                        "rcl_copy".to_owned(),
+                        " }",
+                    ),
+                    None => (String::new(), value, ""),
+                };
                 let field = asm[*field];
                 let name = escape_nonfn_name(&asm[field.name()]);
-                if asm
+                let store = if asm
                     .class_ref_to_def(field.owner())
                     .is_some_and(|tpe| asm[tpe].has_nonveralpping_layout())
                 {
@@ -1158,7 +1167,8 @@ impl CExporter {
                     }
                 } else {
                     format!("({addr_str})->{name}.f = ({value});")
-                }
+                };
+                format!("{before}{store}{after}")
             }
             CILRoot::Call(info) => {
                 let (method, args, _is_pure) = info.as_ref();
@@ -1181,8 +1191,15 @@ impl CExporter {
             }
             CILRoot::StInd(info) => {
                 let (addr, value, tpe, is_volitle) = info.as_ref();
+                let apart = overlapping_copy(asm, *addr, *value);
                 let addr = Self::node_to_string(asm[*addr].clone(), asm, locals, inputs, sig)?;
                 let value = Self::node_to_string(asm[*value].clone(), asm, locals, inputs, sig)?;
+                if let Some(copied) = apart {
+                    return Ok(format!(
+                        "{{ {} rcl_copy = ({value}); *({addr}) = rcl_copy; }}",
+                        c_tpe(copied, asm)
+                    ));
+                }
                 if *is_volitle {
                     format!(
                         "*((volatile {tpe}*)({addr})) = ({value});",
@@ -1811,6 +1828,39 @@ impl CExporter {
     }
 }
 /// The start of the names of the `c_int128.h` macros for this 128-bit integer.
+/// The type of a structure a store copies from memory to memory that may be the same memory in part, if the
+/// store of `value` to `addr` is one. Two places a function names apart never are: only the fields of one enum,
+/// union or coroutine overlap, and the compiler lays two of them over each other when the value of one moves to
+/// the other through a temporary, which the optimiser here then drops. C does not define such an assignment
+/// (`rep movs` copies the first bytes over the rest), so its value goes through a copy of its own.
+fn overlapping_copy(asm: &Assembly, addr: Interned<CILNode>, value: Interned<CILNode>) -> Option<Type> {
+    // The local or argument whose own memory an address is in; `None` behind a pointer.
+    fn held_in(asm: &Assembly, mut node: Interned<CILNode>) -> Option<(bool, u32)> {
+        loop {
+            match &asm[node] {
+                CILNode::LdLocA(local) => return Some((true, *local)),
+                CILNode::LdArgA(arg) => return Some((false, *arg)),
+                CILNode::LdFieldAddress { addr, .. }
+                | CILNode::RefToPtr(addr)
+                | CILNode::PtrCast(addr, _) => node = *addr,
+                _ => return None,
+            }
+        }
+    }
+    let (source, tpe) = match &asm[value] {
+        CILNode::LdInd { addr, tpe, .. } => (*addr, asm[*tpe]),
+        CILNode::LdField { addr, field } => (*addr, asm[*field].tpe()),
+        _ => return None,
+    };
+    if !matches!(tpe, Type::ClassRef(_)) {
+        return None;
+    }
+    match (held_in(asm, addr), held_in(asm, source)) {
+        (Some(to), Some(from)) if to != from => None,
+        (Some(_), None) | (None, Some(_)) => None,
+        _ => Some(tpe),
+    }
+}
 fn wide_prefix(int: Int) -> &'static str {
     match int {
         Int::U128 => "RCL_U128",
