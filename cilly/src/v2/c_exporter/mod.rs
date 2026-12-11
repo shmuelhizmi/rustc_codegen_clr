@@ -49,9 +49,19 @@ pub struct CExporter {
     /// Whether the C says which Rust line each statement is of. Only debug information reads it.
     source_lines: bool,
 }
+/// The C compiler of this crate, when it is not the one `CC` names.
+static UNOPTIMISED_COMPILER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 impl CExporter {
+    /// A crate built without optimisation is compiled by the compiler `CC_UNOPTIMISED` names, when it names one:
+    /// a fast C compiler for the crates a person is working on, and `CC`, an optimising one, for the rest.
+    pub fn choose_c_compiler(optimised: bool) {
+        if let (false, Ok(cc)) = (optimised, std::env::var("CC_UNOPTIMISED")) {
+            let _ = UNOPTIMISED_COMPILER.set(cc);
+        }
+    }
     pub fn c_compiler() -> String {
-        std::env::var("CC").unwrap_or("cc".to_owned())
+        (UNOPTIMISED_COMPILER.get().cloned())
+            .unwrap_or_else(|| std::env::var("CC").unwrap_or("cc".to_owned()))
     }
     pub fn is_tcc() -> bool {
         Self::c_compiler().contains("tcc")
