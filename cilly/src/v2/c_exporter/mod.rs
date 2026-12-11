@@ -44,6 +44,8 @@ pub struct CExporter {
     curr_fname: Interned<IString>,
     /// Whether the assembly is one crate compiled on its own: an object file of a program, not the program.
     unit: bool,
+    /// Whether the C says which Rust line each statement is of. Only debug information reads it.
+    source_lines: bool,
 }
 impl CExporter {
     pub fn c_compiler() -> String {
@@ -102,6 +104,7 @@ impl CExporter {
             metadata: vec![],
             curr_fname: Interned::from_index(NonZero::new(1).unwrap()),
             unit: false,
+            source_lines: true,
         }
     }
     /// How a function of an assembly compiled on its own is seen by the other objects, as the words that go
@@ -963,7 +966,7 @@ impl CExporter {
                 col_len,
                 file,
             } => {
-                if !*NO_SFI {
+                if !*NO_SFI && self.source_lines {
                     self.set_sfi(line_start, file, asm)
                 } else {
                     "".into()
@@ -1313,7 +1316,7 @@ impl CExporter {
             delayed_defs.insert(defid);
             return Ok(());
         }
-        let class_name = escape_nonfn_name(&asm[class.name()]);
+        let class_name = class_ident(&asm[class.name()]);
         // A type that knows its alignment is laid out by its own offsets alone: the C compiler adds no padding of
         // its own and aligns the type as Rust does, whether that is less (packed) or more than C would choose.
         let (layout, packed) = match class.align() {
@@ -1710,6 +1713,7 @@ impl CExporter {
         let is_main = asm.has_entrypoint();
         let mut exporter = Self::new(!is_main, vec![], vec![]);
         exporter.unit = true;
+        exporter.source_lines = debug;
         let phase = std::time::Instant::now();
         let mut c_out = std::io::BufWriter::new(std::fs::File::create(c_path)?);
         exporter.export_to_write(asm, &mut c_out, !is_main, false)?;

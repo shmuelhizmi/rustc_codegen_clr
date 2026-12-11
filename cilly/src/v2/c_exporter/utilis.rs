@@ -220,23 +220,55 @@ pub(super) fn local_name(locals: &[LocalDef], asm: &Assembly, loc: u32) -> Strin
     }
 }
 
-/// Escapes a given identifier
-pub(super) fn escape_ident(ident: &str) -> String {
-    let mut escaped = ident
-        .replace(['.', ' '], "_")
-        .replace('~', "_tilda_")
-        .replace('=', "_eq_")
-        .replace("#", "_pound_")
-        .replace(":", "_col_")
-        .replace("[", "_srpar_")
-        .replace("]", "_slpar_")
-        .replace("(", "_rpar_")
-        .replace(")", "_lpar_")
-        .replace("{", "_rbra_")
-        .replace("}", "_lbra_");
-    if *super::ASCII_IDENTS {
-        escaped = escaped.replace("$", "_dsig_");
+/// The longest name `shortened` leaves as it is.
+const LONG_IDENT: usize = 40;
+/// A name of a type, which is the path of a Rust type with all its arguments and is often hundreds of characters
+/// long, cut to its start and a hash of the whole. Such names were most of the bytes of a C file; no other file
+/// has to agree on them, since no symbol carries one.
+pub(super) fn shortened(ident: String) -> String {
+    if ident.len() <= LONG_IDENT {
+        return ident;
     }
+    let start: String = ident.chars().take(LONG_IDENT / 2).collect();
+    format!("{start}_{}", encode(hash64(&ident)))
+}
+/// The C name of the class named `name`.
+pub(super) fn class_ident(name: &str) -> String {
+    shortened(escape_nonfn_name(name))
+}
+/// What `escape_ident` writes in place of a character a C identifier cannot hold.
+fn ident_escape(c: char) -> Option<&'static str> {
+    Some(match c {
+        '.' | ' ' => "_",
+        '~' => "_tilda_",
+        '=' => "_eq_",
+        '#' => "_pound_",
+        ':' => "_col_",
+        '[' => "_srpar_",
+        ']' => "_slpar_",
+        '(' => "_rpar_",
+        ')' => "_lpar_",
+        '{' => "_rbra_",
+        '}' => "_lbra_",
+        '$' if *super::ASCII_IDENTS => "_dsig_",
+        _ => return None,
+    })
+}
+/// Escapes a given identifier. Every name the exporter writes goes through here, most of them with nothing to
+/// escape, so the identifier is written in one pass.
+pub(super) fn escape_ident(ident: &str) -> String {
+    let mut escaped = if ident.chars().any(|c| ident_escape(c).is_some()) {
+        let mut escaped = String::with_capacity(ident.len() + 16);
+        for c in ident.chars() {
+            match ident_escape(c) {
+                Some(word) => escaped.push_str(word),
+                None => escaped.push(c),
+            }
+        }
+        escaped
+    } else {
+        ident.to_owned()
+    };
     if escaped.chars().next().unwrap().is_numeric() {
         escaped = format!("p{escaped}");
     }
@@ -280,9 +312,9 @@ pub(super) fn c_tpe(field_tpe: Type, asm: &Assembly) -> String {
             if asm.class_ref_to_def(class_ref_idx).is_some_and(|def| {
                 asm[def].has_nonveralpping_layout() && asm[def].explict_size().is_some()
             }) {
-                format!("struct {}", escape_ident(&asm[asm[class_ref_idx].name()]))
+                format!("struct {}", class_ident(&asm[asm[class_ref_idx].name()]))
             } else {
-                format!("union {}", escape_ident(&asm[asm[class_ref_idx].name()]))
+                format!("union {}", class_ident(&asm[asm[class_ref_idx].name()]))
             }
         }
         Type::Float(float) => match float {
@@ -317,6 +349,11 @@ pub(super) fn mref_to_name(mref: &MethodRef, asm: &Assembly) -> String {
     let class = &asm[mref.class()];
     let class_name = escape_nonfn_name(&asm[class.name()]);
     let mname = escape_ident(&asm[mref.name()]);
+    // The builtins made for each type they are asked for: one name stands for one of them in C.
+    let per_type = matches!(
+        mname.as_str(),
+        "transmute" | "create_slice" | "store_fat_ptr" | "uninit_val" | "unaligned_read" | "ovf_check_tuple"
+    );
     if class.asm().is_some()
         || matches!(mref.output(asm), Type::SIMDVector(_))
         || mref
@@ -324,13 +361,7 @@ pub(super) fn mref_to_name(mref: &MethodRef, asm: &Assembly) -> String {
             .iter()
             .any(|tpe| matches!(tpe, Type::SIMDVector(_)))
         || mname.starts_with("simd_")
-        // The builtins made for each type they are asked for: one name stands for one of them in C.
-        || mname == "transmute"
-        || mname == "create_slice"
-        || mname == "store_fat_ptr"
-        || mname == "uninit_val"
-        || mname == "unaligned_read"
-        || mname == "ovf_check_tuple"
+        || per_type
         || mname == "_Unwind_Backtrace"
     {
         let mangled = escape_ident(
@@ -339,6 +370,8 @@ pub(super) fn mref_to_name(mref: &MethodRef, asm: &Assembly) -> String {
                 .map(|tpe| tpe.mangle(asm))
                 .collect::<String>(),
         );
+        // The C header defines some of the others, under their whole names.
+        let mangled = if per_type { shortened(mangled) } else { mangled };
 
         let stem = class_member_name(&class_name, &mname);
         format!("{stem}{mangled}")
