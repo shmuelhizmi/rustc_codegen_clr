@@ -1292,6 +1292,10 @@ impl CExporter {
             .collect::<String>();
         let storage = self.storage(asm, def);
         let section = self.own_section();
+        // A person who reads the C file finds a function by its symbol; the compiler needs only the short name.
+        if *KEEP_C {
+            writeln!(method_defs, "/* {} */", &asm[def.name()])?;
+        }
         writeln!(method_defs, "{section}{storage}{output} {method_name}({inputs}){{")?;
         // An argument that came by its address is copied to bytes aligned as its type.
         for (idx, (tpe, _)) in stack_inputs.iter().enumerate() {
@@ -1335,7 +1339,7 @@ impl CExporter {
             }
             while let Some(root_idx) = root_iter.next() {
                 if let Err(err) = asm[*root_idx].clone().typecheck(sig, &locals, asm) {
-                    eprintln!("Typecheck error in {method_name}:{}", err.describe(asm));
+                    eprintln!("Typecheck error in {}:{}", &asm[def.name()], err.describe(asm));
                     writeln!(method_defs, "fprintf(stderr,\"Attempted to execute a statement which failed to compile.\" {err:?}); abort();",err = format!("{err:?}"))?;
                     continue;
                 }
@@ -1363,7 +1367,7 @@ impl CExporter {
                         writeln!(method_defs, "{root}")?
                     }
                     Err(err) => {
-                        eprintln!("Typecheck error in {method_name}:{}", err.describe(asm));
+                        eprintln!("Typecheck error in {}:{}", &asm[def.name()], err.describe(asm));
                         writeln!(method_defs, "fprintf(stderr,\"Attempted to execute a statement which failed to compile.\" {err:?}); abort();",err = format!("{err:?}"))?
                     }
                 }
@@ -1375,7 +1379,7 @@ impl CExporter {
                     writeln!(method_defs, "h{owner_id}_{}:", block.block_id())?;
                     for root in block.roots() {
                         if let Err(err) = asm[*root].clone().typecheck(sig, &locals, asm) {
-                            eprintln!("Typecheck error in {method_name}:{}", err.describe(asm));
+                            eprintln!("Typecheck error in {}:{}", &asm[def.name()], err.describe(asm));
                             writeln!(method_defs, "fprintf(stderr,\"Attempted to execute a statement which failed to compile.\" {err:?}); abort();",err = format!("{err:?}"))?;
                             continue;
                         }
@@ -1403,7 +1407,7 @@ impl CExporter {
                                 writeln!(method_defs, "{root}")?
                             }
                             Err(err) => {
-                                eprintln!("Typecheck error in {method_name}:{}", err.describe(asm));
+                                eprintln!("Typecheck error in {}:{}", &asm[def.name()], err.describe(asm));
                                 writeln!(method_defs, "fprintf(stderr,\"Attempted to execute a statement which failed to compile.\" {err:?}); abort();",err = format!("{err:?}"))?
                             }
                         }

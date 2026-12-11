@@ -379,11 +379,24 @@ pub(super) fn c_tpe(field_tpe: Type, asm: &Assembly) -> String {
         }
     }
 }
+/// The longest Rust symbol that is its own C name.
+const LONG_SYMBOL: usize = 24;
+/// The C name of a function of Rust's, whose symbol is hundreds of characters long with its generic arguments: a
+/// hash of the symbol. A C file names a function at each call, and an object file names every function that is
+/// its own (a `static` one), which no other file ever asks for by name: the symbols were most of the bytes of
+/// both. A function other files know is declared under its symbol (`__asm__`), so only C sees the short name.
+fn short_symbol(name: String) -> String {
+    if name.len() > LONG_SYMBOL && name.starts_with("_R") {
+        format!("r{}", encode(crate::calculate_hash(&name)))
+    } else {
+        name
+    }
+}
 /// Gets the name of a given method, wiht special handling for intriniscs.
 pub(super) fn mref_to_name(mref: &MethodRef, asm: &Assembly) -> String {
     let class = &asm[mref.class()];
     let class_name = escape_nonfn_name(&asm[class.name()]);
-    let mname = escape_ident(&asm[mref.name()]);
+    let mname = short_symbol(escape_ident(&asm[mref.name()]));
     // The builtins made for each type they are asked for: one name stands for one of them in C.
     let per_type = matches!(
         mname.as_str(),
