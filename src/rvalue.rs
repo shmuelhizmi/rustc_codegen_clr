@@ -59,6 +59,54 @@ pub fn is_rvalue_const_0<'tcx>(
         _ => false,
     }
 }
+/// A function of the type of a function pointer that calls a closure which holds nothing.
+///
+/// The closure's own function takes the closure first, a value of no size, and the pointer's type has no such
+/// parameter. The two are called alike by the machine, but not in C: a C compiler that sees, in one function, the
+/// pointer made and a call through it gives the call one argument too few and may do anything with it. So the
+/// pointer is to this function. `None` if the closure's function is not the pointer's with the closure before it.
+fn closure_as_fn(
+    closure: &MethodRef,
+    target: cilly::Interned<cilly::FnSig>,
+    ctx: &mut MethodCompileCtx<'_, '_>,
+) -> Option<cilly::Interned<MethodRef>> {
+    use cilly::v2;
+    let (own, pointed) = (ctx[closure.sig()].clone(), ctx[target].clone());
+    let ([Type::Void, taken @ ..], true) = (own.inputs(), own.output() == pointed.output()) else {
+        return None;
+    };
+    if taken != pointed.inputs() {
+        return None;
+    }
+    let V1Node::V2(nothing) = V1Node::uninit_val(Type::Void, ctx) else {
+        return None;
+    };
+    let mut args = vec![nothing];
+    for arg in 0..taken.len() {
+        args.push(ctx.alloc_node(v2::CILNode::LdArg(u32::try_from(arg).ok()?)));
+    }
+    let names = vec![None; taken.len()];
+    let name = format!("{}_as_fn", &ctx[closure.name()]);
+    let name = ctx.alloc_string(name);
+    let closure = ctx.alloc_methodref(closure.clone());
+    let roots = if *pointed.output() == Type::Void {
+        vec![ctx.alloc_root(v2::CILRoot::call(closure, args)), ctx.alloc_root(v2::CILRoot::VoidRet)]
+    } else {
+        let called = ctx.alloc_node(v2::CILNode::call(closure, args));
+        vec![ctx.alloc_root(v2::CILRoot::Ret(called))]
+    };
+    let main_module = ctx.main_module();
+    let as_fn = v2::MethodDef::new(
+        cilly::Access::Private,
+        main_module,
+        name,
+        target,
+        MethodKind::Static,
+        v2::MethodImpl::MethodBody { blocks: vec![v2::BasicBlock::new(roots, 0, None)], locals: vec![] },
+        names,
+    );
+    Some(*ctx.new_method(as_fn))
+}
 pub fn handle_rvalue<'tcx>(
     rvalue: &Rvalue<'tcx>,
     target_location: &Place<'tcx>,
@@ -146,6 +194,8 @@ pub fn handle_rvalue<'tcx>(
                 };
                 if target_sig == fn_ptr_sig {
                     (vec![], V1Node::LDFtn(ctx.alloc_methodref(call_site)))
+                } else if let Some(as_fn) = closure_as_fn(&call_site, target_sig, ctx) {
+                    (vec![], V1Node::LDFtn(as_fn))
                 } else {
                     eprintln!(
                         "Possible bug. ClosureFnPointer target:{} and source {} don't match.",

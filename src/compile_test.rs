@@ -778,6 +778,7 @@ run_test! {cast,i32_to_u64,stable}
 run_test! {cast,i32_to_usize,stable}
 run_test! {cast,coerce_unsized,unstable}
 run_test! {control_flow,cf_for,stable}
+run_test! {control_flow,closure_pointer,stable}
 run_test! {control_flow,drop,stable}
 run_test! {fuzz,test0,stable}
 run_test! {fuzz,test1,stable}
