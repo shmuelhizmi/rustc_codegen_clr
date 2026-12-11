@@ -259,7 +259,7 @@ pub fn ptr_set_op<'tcx>(
                 IntTy::I64 => V1Root::STIndI64(addr_calc, value_calc),
                 IntTy::Isize => V1Root::STIndISize(addr_calc, value_calc),
                 IntTy::I128 => V1Root::STObj {
-                    tpe: Box::new(ClassRef::int_128(ctx).into()),
+                    tpe: Type::Int(Int::I128).into(),
                     addr_calc: Box::new(addr_calc),
                     value_calc: Box::new(value_calc),
                 },
@@ -271,7 +271,7 @@ pub fn ptr_set_op<'tcx>(
                 UintTy::U64 => V1Root::STIndI64(addr_calc, value_calc),
                 UintTy::Usize => V1Root::STIndISize(addr_calc, value_calc),
                 UintTy::U128 => V1Root::STObj {
-                    tpe: Box::new(ClassRef::uint_128(ctx).into()),
+                    tpe: Type::Int(Int::U128).into(),
                     addr_calc: Box::new(addr_calc),
                     value_calc: Box::new(value_calc),
                 },
@@ -293,19 +293,6 @@ pub fn ptr_set_op<'tcx>(
             TyKind::Bool => V1Root::STIndI8(addr_calc, value_calc), // Both Rust bool and a managed bool are 1 byte wide. .NET bools are 4 byte wide only in the context of Marshaling/PInvoke,
             // due to historic reasons(BOOL was an alias for int in early Windows, and it stayed this way.) - FractalFir
             TyKind::Char => V1Root::STIndI32(addr_calc, value_calc), // always 4 bytes wide: https://doc.rust-lang.org/std/primitive.char.html#representation
-            TyKind::Adt(_, _)
-            | TyKind::Tuple(_)
-            | TyKind::Array(_, _)
-            | TyKind::Closure(_, _)
-            | TyKind::CoroutineClosure(_, _)
-            | TyKind::Coroutine(_, _) => {
-                let pointed_type = ctx.type_from_cache(pointed_type);
-                V1Root::STObj {
-                    tpe: pointed_type.into(),
-                    addr_calc: Box::new(addr_calc),
-                    value_calc: Box::new(value_calc),
-                }
-            }
             TyKind::Ref(_, inner, _) => {
                 if pointer_to_is_fat(*inner, ctx.tcx(), ctx.instance()) {
                     V1Root::STObj {
@@ -330,7 +317,15 @@ pub fn ptr_set_op<'tcx>(
                     V1Root::STIndPtr(addr_calc, value_calc, Box::new(inner))
                 }
             }
-            _ => todo!(" can't deref type {pointed_type:?} yet"),
+            // Every other type (a struct, a tuple, an array, a closure, a function pointer) is stored as an object.
+            _ => {
+                let pointed_type = ctx.type_from_cache(pointed_type);
+                V1Root::STObj {
+                    tpe: pointed_type.into(),
+                    addr_calc: Box::new(addr_calc),
+                    value_calc: Box::new(value_calc),
+                }
+            }
         }
     } else {
         todo!("Can't set the value behind a poitner to an enum variant!");

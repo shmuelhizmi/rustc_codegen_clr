@@ -217,6 +217,10 @@ pub fn handle_intrinsic<'tcx>(
                     .as_type()
                     .expect("needs_drop works only on types!"),
             );
+            // A value of no size has no bytes to store.
+            if rustc_codegen_clr_type::utilis::is_zst(pointed_type, ctx.tcx()) {
+                return vec![];
+            }
             let addr_calc = handle_operand(&args[0].node, ctx);
             let value_calc = handle_operand(&args[1].node, ctx);
             vec![V1Root::Volatile(Box::new(ptr_set_op(
@@ -647,6 +651,9 @@ pub fn handle_intrinsic<'tcx>(
             let addr = handle_operand(&args[0].node, ctx);
             let val = handle_operand(&args[1].node, ctx);
             let arg_ty = ctx.monomorphize(args[1].node.ty(ctx.body(), ctx.tcx()));
+            if rustc_codegen_clr_type::utilis::is_zst(arg_ty, ctx.tcx()) {
+                return vec![];
+            }
             vec![ptr_set_op(arg_ty.into(), ctx, addr, val)]
         }
         "sinf32" => float_unop(args, destination, ctx, Float::F32, "Sin"),
