@@ -158,7 +158,6 @@ use rustc_codegen_ssa::{
     CompiledModule, CompiledModules, CrateInfo, ModuleKind,
 };
 
-use rustc_data_structures::unord::UnordSet;
 use rustc_metadata::EncodedMetadata;
 use rustc_middle::{dep_graph::WorkProductMap, ty::TyCtxt};
 use rustc_session::{
@@ -227,26 +226,29 @@ impl CodegenBackend for MyBackend {
     }
 
     fn target_config(&self, sess: &EarlySession) -> rustc_codegen_ssa::TargetConfig {
-        use rustc_span::sym;
-        // FIXME return the actually used target features. this is necessary for #[cfg(target_feature)]
-        let target_features = match sess.target.arch {
-            // No vector feature is named, so a crate that asks takes its plain code: that is what a C compiler
-            // makes fast, and vector intrinsics are run one element at a time here.
-            Arch::X86_64 if sess.target.os != Os::None => {
-                vec![sym::fxsr, rustc_span::Symbol::intern("x87")]
-            }
+        // No vector feature is in the base set, so a crate that asks takes its plain code: that is what a C compiler
+        // makes fast, and vector intrinsics are run one element at a time here. A crate that cannot build without
+        // one is given it by `-Ctarget-feature`.
+        let base: &[&str] = match sess.target.arch {
+            Arch::X86_64 if sess.target.os != Os::None => &["fxsr", "x87"],
             Arch::AArch64 => match &sess.target.os {
-                Os::None => vec![],
+                Os::None => &[],
                 // On macOS the aes, sha2 and sha3 features are enabled by default and ring
                 // fails to compile on macOS when they are not present.
-                Os::MacOs => vec![sym::neon, sym::aes, sym::sha2, sym::sha3],
+                Os::MacOs => &["neon", "aes", "sha2", "sha3"],
                 // AArch64 mandates Neon support
-                _ => vec![sym::neon],
+                _ => &["neon"],
             },
-            _ => vec![],
+            _ => &[],
         };
+        // The C compiler has no feature names of its own to tell the user about.
+        let target_features = rustc_codegen_ssa::target_features::internal_target_features::<0>(
+            sess,
+            |_| Default::default(),
+            |feature| base.contains(&feature),
+        );
         rustc_codegen_ssa::TargetConfig {
-            internal_target_features: UnordSet::from_iter(target_features),
+            internal_target_features: target_features,
             has_reliable_f16: false,
             has_reliable_f16_math: false,
             has_reliable_f16b: false,
