@@ -324,8 +324,11 @@ pub(super) fn mref_to_name(mref: &MethodRef, asm: &Assembly) -> String {
             .iter()
             .any(|tpe| matches!(tpe, Type::SIMDVector(_)))
         || mname.starts_with("simd_")
+        // The builtins made for each type they are asked for: one name stands for one of them in C.
         || mname == "transmute"
         || mname == "create_slice"
+        || mname == "store_fat_ptr"
+        || mname == "uninit_val"
         || mname == "unaligned_read"
         || mname == "ovf_check_tuple"
         || mname == "_Unwind_Backtrace"
