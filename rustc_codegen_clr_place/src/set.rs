@@ -56,9 +56,22 @@ pub fn place_elem_set<'a>(
 
             ptr_set_op(pointed_type.into(), ctx, addr_calc, value_calc)
         }
-        PlaceElem::Field(field_index, _field_type) => match curr_type {
+        PlaceElem::Field(field_index, field_type) => match curr_type {
             PlaceTy::Ty(curr_type) => {
                 let curr_type = ctx.monomorphize(curr_type);
+                if pointer_to_is_fat(curr_type, ctx.tcx(), ctx.instance()) {
+                    // The owner has no size of its own (`ArcInner<[u8]>`), so what is at hand is the fat pointer
+                    // to it: the field is set through its address.
+                    let field_type = ctx.monomorphize(*field_type);
+                    let field = super::address::field_address(
+                        PlaceTy::Ty(curr_type),
+                        ctx,
+                        addr_calc,
+                        field_index.as_u32(),
+                        field_type,
+                    );
+                    return ptr_set_op(field_type.into(), ctx, field, value_calc);
+                }
                 let field_desc = field_descrptor(curr_type, (*field_index).into(), ctx);
                 V1Root::set_field(addr_calc, value_calc, field_desc)
             }

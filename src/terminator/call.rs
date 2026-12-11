@@ -339,8 +339,18 @@ pub fn call_inner<'tcx>(
     if let rustc_middle::ty::InstanceKind::Virtual(_def, fn_idx) = instance.def {
         assert!(!args.is_empty());
 
-        let fat_ptr_address = operand_address(&args[0].node, ctx);
         let fat_ptr_dyn = ctx.alloc_string("FatPtrn3Dyn");
+        // The receiver is a pointer to the object or a wrapper of one (`Pin<&mut dyn Trait>`, `Box<dyn Trait>`),
+        // and any of them lies in memory as the pointer does.
+        let fat_ptr_class = ctx.alloc_class_ref(ClassRef::new(fat_ptr_dyn, None, true, [].into()));
+        let receiver = ctx.monomorphize(args[0].node.ty(ctx.body(), ctx.tcx()));
+        let fat_ptr_address = operand_address(&args[0].node, ctx);
+        // An object passed by value (`*self` of a `Box<dyn FnOnce()>`) is at hand as the fat pointer to it already.
+        let fat_ptr_address = if matches!(receiver.kind(), TyKind::Dynamic(..)) {
+            fat_ptr_address
+        } else {
+            fat_ptr_address.cast_ptr(ctx.nptr(Type::ClassRef(fat_ptr_class)))
+        };
         let vtable_ptr_field_desc = FieldDesc::new(
             ctx.alloc_class_ref(ClassRef::new(fat_ptr_dyn, None, true, [].into())),
             ctx.alloc_string(crate::METADATA),

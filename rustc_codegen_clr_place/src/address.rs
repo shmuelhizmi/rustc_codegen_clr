@@ -80,7 +80,7 @@ pub fn address_last_dereference<'tcx>(
         },
     }
 }
-fn field_address<'a>(
+pub(crate) fn field_address<'a>(
     curr_type: super::PlaceTy<'a>,
     ctx: &mut MethodCompileCtx<'a, '_>,
     addr_calc: V1Node,
