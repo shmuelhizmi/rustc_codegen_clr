@@ -163,6 +163,26 @@ fn ptr_add_data() {
 
     test_eq!(atom.fetch_byte_sub(5, SeqCst), bytes_from_n(5));
     test_eq!(atom.load(SeqCst), n);
+    words_of_16_bits();
+}
+// Each operation on a word of 16 bits, signed and not: what it gives back and what it leaves.
+fn words_of_16_bits() {
+    use core::sync::atomic::{AtomicI16, AtomicU16};
+    let signed = AtomicI16::new(-3);
+    test_eq!(signed.fetch_max(black_box(7), SeqCst), -3);
+    test_eq!(signed.fetch_max(black_box(-9), SeqCst), 7);
+    test_eq!(signed.fetch_min(black_box(-9), SeqCst), 7);
+    test_eq!(signed.fetch_min(black_box(4), SeqCst), -9);
+    test_eq!(signed.fetch_xor(black_box(0x0ff0), SeqCst), -9);
+    test_eq!(signed.fetch_nand(black_box(0x00ff), SeqCst), -9 ^ 0x0ff0);
+    test_eq!(signed.load(SeqCst), !((-9 ^ 0x0ff0) & 0x00ff));
+    let unsigned = AtomicU16::new(0xfff0);
+    test_eq!(unsigned.fetch_max(black_box(7), SeqCst), 0xfff0);
+    test_eq!(unsigned.fetch_min(black_box(7), SeqCst), 0xfff0);
+    test_eq!(unsigned.fetch_max(black_box(0x8000), SeqCst), 7);
+    test_eq!(unsigned.fetch_xor(black_box(0x00ff), SeqCst), 0x8000);
+    test_eq!(unsigned.fetch_nand(black_box(0xf0f0), SeqCst), 0x80ff);
+    test_eq!(unsigned.load(SeqCst), !(0x80ff & 0xf0f0));
 }
 #[no_mangle]
 fn int_and() {

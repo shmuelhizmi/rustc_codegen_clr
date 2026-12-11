@@ -79,7 +79,16 @@ pub fn atomic_xor(addr: V1Node, addend: V1Node, tpe: Type, asm: &mut Assembly) -
     match tpe {
         Type::Bool
         | Type::Int(
-            Int::U8 | Int::I8 | Int::U32 | Int::I32 | Int::U64 | Int::I64 | Int::USize | Int::ISize,
+            Int::U8
+            | Int::I8
+            | Int::U16
+            | Int::I16
+            | Int::U32
+            | Int::I32
+            | Int::U64
+            | Int::I64
+            | Int::USize
+            | Int::ISize,
         ) => {
             let iref = asm.nref(tpe);
             let mref = MethodRef::new(
@@ -131,7 +140,14 @@ pub fn compare_bytes(a: V1Node, b: V1Node, len: V1Node, asm: &mut Assembly) -> V
 }
 pub fn atomic_nand(addr: V1Node, addend: V1Node, tpe: Type, asm: &mut Assembly) -> V1Node {
     match tpe {
-        Type::Int(int @ (Int::U32 | Int::I32 | Int::U64 | Int::I64 | Int::USize | Int::ISize)) => {
+        Type::Int(int @ (Int::U16
+        | Int::I16
+        | Int::U32
+        | Int::I32
+        | Int::U64
+        | Int::I64
+        | Int::USize
+        | Int::ISize)) => {
             let iref = asm.nref(Type::Int(int));
             let mref = MethodRef::new(
                 *asm.main_module(),
@@ -181,7 +197,16 @@ pub fn atomic_min(addr: V1Node, addend: V1Node, tpe: Type, asm: &mut Assembly) -
     match tpe {
         Type::Bool
         | Type::Int(
-            Int::U8 | Int::I8 | Int::U32 | Int::I32 | Int::U64 | Int::I64 | Int::USize | Int::ISize,
+            Int::U8
+            | Int::I8
+            | Int::U16
+            | Int::I16
+            | Int::U32
+            | Int::I32
+            | Int::U64
+            | Int::I64
+            | Int::USize
+            | Int::ISize,
         ) => {
             let iref = asm.nref(tpe);
             let mref = MethodRef::new(
@@ -220,7 +245,16 @@ pub fn atomic_max(addr: V1Node, addend: V1Node, tpe: Type, asm: &mut Assembly) -
     match tpe {
         Type::Bool
         | Type::Int(
-            Int::U8 | Int::I8 | Int::U32 | Int::I32 | Int::U64 | Int::I64 | Int::USize | Int::ISize,
+            Int::U8
+            | Int::I8
+            | Int::U16
+            | Int::I16
+            | Int::U32
+            | Int::I32
+            | Int::U64
+            | Int::I64
+            | Int::USize
+            | Int::ISize,
         ) => {
             let iref = asm.nref(tpe);
             let mref = MethodRef::new(
