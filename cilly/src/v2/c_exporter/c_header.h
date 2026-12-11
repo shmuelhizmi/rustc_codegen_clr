@@ -1716,17 +1716,12 @@ extern _Thread_local void *rcl_unwinding_exception;
 #else
 _Thread_local void *rcl_unwinding_exception;
 #endif
-static inline bool rcl_unwinding(void) { return rcl_unwinding_exception != 0; }
+/* The two looks are macros: a function would be called after every call by a compiler that inlines nothing. */
+#define rcl_unwinding() (rcl_unwinding_exception != 0)
 /* Cleanup starts: the exception moves from the slot to the function that cleans up, so that the calls its
    cleanup makes return as calls do. */
-static inline bool rcl_unwind_caught(void **exception)
-{
-    if (!rcl_unwinding_exception)
-        return false;
-    *exception = rcl_unwinding_exception;
-    rcl_unwinding_exception = 0;
-    return true;
-}
+#define rcl_unwind_caught(exception)                                                                               \
+    (rcl_unwinding_exception != 0 && (*(exception) = rcl_unwinding_exception, rcl_unwinding_exception = 0, true))
 /* Cleanup is over: the exception goes back to the slot and on to the caller. */
 static inline void rcl_unwind_resume(void *exception) { rcl_unwinding_exception = exception; }
 /* What `_Unwind_RaiseException` does here. */
