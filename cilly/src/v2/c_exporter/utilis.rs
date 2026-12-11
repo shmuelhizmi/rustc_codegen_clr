@@ -311,7 +311,11 @@ pub(super) fn escape_ident(ident: &str) -> String {
     match escaped.as_str() {
         "int" | "default" | "float" | "double" | "long" | "short" | "register" | "stderr"
         | "environ" | "struct" | "union" | "linux" | "inline" | "asm" | "signed" | "unsigned"
-        | "bool" | "char" | "case" | "switch" | "volatile" | "auto" | "void" | "unix" => {
+        | "bool" | "char" | "case" | "switch" | "volatile" | "auto" | "void" | "unix"
+        // The other words of C a Rust name can be, as it is or written `r#`.
+        | "goto" | "sizeof" | "typedef" | "restrict" | "typeof" | "const" | "static" | "extern"
+        | "if" | "else" | "for" | "while" | "do" | "return" | "break" | "continue" | "enum"
+        | "alignof" | "alignas" => {
             format!("i{}", encode(crate::calculate_hash(&escaped)))
         }
         _ => escaped,
