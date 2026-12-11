@@ -197,11 +197,11 @@ fn load_scalar_ptr(
         GlobalAlloc::Static(def_id) => {
             assert!(ctx.tcx().is_static(def_id));
             assert_eq!(offset.bytes(), 0);
+            // A static nested in another's initialiser has no name.
             let name = ctx
                 .tcx()
                 .opt_item_name(def_id)
-                .expect("Static without name")
-                .to_string();
+                .map_or_else(String::new, |name| name.to_string());
             /* */
             if name == "__rust_alloc_error_handler_should_panic"
                 || name == "__rust_no_alloc_shim_is_unstable"

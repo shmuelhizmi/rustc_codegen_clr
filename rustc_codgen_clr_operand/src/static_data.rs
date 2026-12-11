@@ -37,7 +37,7 @@ pub fn add_static(def_id: DefId, ctx: &mut MethodCompileCtx<'_, '_>) -> Interned
             .codegen_fn_attrs(def_id)
             .flags
             .contains(rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags::THREAD_LOCAL);
-        let tpe = ctx.type_from_cache(static_ty(def_id, ctx.tcx()));
+        let tpe = static_type(def_id, ctx);
         let sfld = ctx.add_static(tpe, symbol, thread_local, main_module_id, None, false);
         ctx.declare_foreign_static(name);
         let ptr = ctx.alloc_node(CILNode::LdStaticFieldAddress(sfld));
@@ -50,10 +50,12 @@ pub fn add_static(def_id: DefId, ctx: &mut MethodCompileCtx<'_, '_>) -> Interned
         .flags
         .contains(rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags::THREAD_LOCAL);
     let align = alloc.0.align.bytes().max(1);
-    let ty = static_ty(def_id, ctx.tcx());
-    let tpe = ctx.type_from_cache(ty);
-    assert_eq!(align, align_of(ty, ctx.tcx()));
-    assert!(ty.is_sized(ctx.tcx(), TypingEnv::fully_monomorphized()));
+    let tpe = static_type(def_id, ctx);
+    if !is_nested(def_id, ctx) {
+        let ty = static_ty(def_id, ctx.tcx());
+        assert_eq!(align, align_of(ty, ctx.tcx()));
+        assert!(ty.is_sized(ctx.tcx(), TypingEnv::fully_monomorphized()));
+    }
     // The first use of a static makes its initialiser. Statics can point at each other in a circle, so one is met
     // again while its own initialiser is made: it is in the module by then, and only its address is wanted.
     let met = ctx.class_mut(main_module_id).has_static_field(name, tpe);
@@ -84,19 +86,39 @@ pub fn add_static(def_id: DefId, ctx: &mut MethodCompileCtx<'_, '_>) -> Interned
 
     ptr
 }
+/// A static made for a part of another static's initialiser that can be written to. It has an address and bytes,
+/// but neither a name nor a Rust type.
+fn is_nested(def_id: DefId, ctx: &MethodCompileCtx<'_, '_>) -> bool {
+    matches!(
+        ctx.tcx().def_kind(def_id),
+        rustc_hir::def::DefKind::Static { nested: true, .. }
+    )
+}
+/// The type a static is held as: its Rust type, or for a nested static one that holds its bytes.
+fn static_type(def_id: DefId, ctx: &mut MethodCompileCtx<'_, '_>) -> Type {
+    if is_nested(def_id, ctx) {
+        let alloc = ctx.tcx().eval_static_initializer(def_id).unwrap();
+        return bytes_type(&alloc.0, ctx);
+    }
+    ctx.type_from_cache(static_ty(def_id, ctx.tcx()))
+}
 fn alloc_default_type(alloc_id: u64, ctx: &mut MethodCompileCtx<'_, '_>) -> Type {
     let alloc = match ctx
         .tcx()
         .global_alloc(AllocId(alloc_id.try_into().expect("0 alloc id?")))
     {
         GlobalAlloc::Memory(alloc) => alloc,
-        GlobalAlloc::Static(def_id) => return ctx.type_from_cache(static_ty(def_id, ctx.tcx())),
+        GlobalAlloc::Static(def_id) => return static_type(def_id, ctx),
         // A vtable is an array of words, and a function is read through a pointer by nobody.
         GlobalAlloc::VTable(..) | GlobalAlloc::Function { .. } => return Type::Int(Int::USize),
         GlobalAlloc::TypeId { .. } => unreachable!("a type id's allocation has no bytes"),
     };
+    bytes_type(&alloc.0.0, ctx)
+}
+/// A type of the size and alignment of an allocation: an array of the integer its alignment asks for.
+fn bytes_type(alloc: &Allocation, ctx: &mut MethodCompileCtx<'_, '_>) -> Type {
     // The bounds are inclusive: an allocation aligned to 8 is held by `u64`s, and only a larger one is not.
-    let tpe = match alloc.0.0.align.bytes() {
+    let tpe = match alloc.align.bytes() {
         ..=1 => Int::U8,
         ..=2 => Int::U16,
         ..=4 => Int::U32,
@@ -106,13 +128,13 @@ fn alloc_default_type(alloc_id: u64, ctx: &mut MethodCompileCtx<'_, '_>) -> Type
                 ctx.span(),
                 format!(
                     "Alloc of align {} required, but that can't be guranteed!",
-                    alloc.0.0.align.bytes()
+                    alloc.align.bytes()
                 ),
             );
             Int::U64
         }
     };
-    let arr_size = alloc.0.len() as u64;
+    let arr_size = alloc.len() as u64;
     if arr_size == 0 {
         return Type::Void;
     }
