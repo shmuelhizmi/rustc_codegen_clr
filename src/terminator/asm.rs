@@ -274,25 +274,32 @@ fn syscall<'tcx>(
 }
 
 /// Where assembly wants a value: any register of a class, or one register. `constraint` is GNU C's letter for
-/// the class, `fixed` the register's name there, and `vector` says the register holds floats and vectors.
+/// the class, `fixed` the register's name there, and `vector` says the register holds floats and vectors. `whole`
+/// is the letter that prints a vector register at the width the class has: an `xmm`, a `ymm` or a `zmm`.
 struct Seat {
     constraint: &'static str,
     fixed: Option<String>,
     vector: bool,
+    whole: &'static str,
 }
 impl Seat {
     fn of(reg: rustc_target::asm::InlineAsmRegOrRegClass) -> Option<Self> {
         use rustc_target::asm::{InlineAsmReg, InlineAsmRegClass, InlineAsmRegOrRegClass, X86InlineAsmRegClass};
         match reg {
             InlineAsmRegOrRegClass::RegClass(InlineAsmRegClass::X86(class)) => {
-                let (constraint, vector) = match class {
-                    X86InlineAsmRegClass::reg => ("r", false),
-                    X86InlineAsmRegClass::reg_abcd => ("Q", false),
-                    X86InlineAsmRegClass::reg_byte => ("q", false),
-                    X86InlineAsmRegClass::xmm_reg => ("x", true),
+                // A wider vector register is asked for as its low sixteen bytes, which is all the C compiler is
+                // told this program uses, and printed whole: the assembly can fill the rest, and no value of
+                // more than sixteen bytes goes in or out.
+                let (constraint, vector, whole) = match class {
+                    X86InlineAsmRegClass::reg => ("r", false, "x"),
+                    X86InlineAsmRegClass::reg_abcd => ("Q", false, "x"),
+                    X86InlineAsmRegClass::reg_byte => ("q", false, "x"),
+                    X86InlineAsmRegClass::xmm_reg => ("x", true, "x"),
+                    X86InlineAsmRegClass::ymm_reg => ("x", true, "t"),
+                    X86InlineAsmRegClass::zmm_reg => ("x", true, "g"),
                     _ => return None,
                 };
-                Some(Self { constraint, fixed: None, vector })
+                Some(Self { constraint, fixed: None, vector, whole })
             }
             InlineAsmRegOrRegClass::Reg(InlineAsmReg::X86(reg)) => {
                 let name = reg.name();
@@ -303,7 +310,7 @@ impl Seat {
                     _ if sixteen(name, "xmm").is_some() => ("x", name.to_owned(), true),
                     _ => return None,
                 };
-                Some(Self { constraint, fixed: Some(fixed), vector })
+                Some(Self { constraint, fixed: Some(fixed), vector, whole: "x" })
             }
             _ => None,
         }
@@ -324,7 +331,8 @@ impl Seat {
     /// The letter GNU C puts before an operand to print the register at the width a placeholder asks for.
     fn width(&self, modifier: Option<char>) -> Option<&'static str> {
         Some(match (self.vector, self.constraint, modifier) {
-            (true, _, None | Some('x')) => "x",
+            (true, _, None) => self.whole,
+            (true, _, Some('x')) => "x",
             (true, _, Some('y')) => "t",
             (true, _, Some('z')) => "g",
             (false, "q", None) | (false, _, Some('l')) => "b",
@@ -548,6 +556,17 @@ fn gnu_asm<'tcx>(
                 let scalar = evaluated.try_to_scalar_int()?;
                 Some(Err(rustc_codegen_ssa::common::asm_const_to_str(ctx.tcx(), value.span, scalar, layout)))
             }
+            // A static named in the assembly is there by its symbol, which every object of the program knows it
+            // by.
+            InlineAsmOperand::SymStatic { def_id } => {
+                let symbol = ctx.tcx().symbol_name(rustc_middle::ty::Instance::mono(ctx.tcx(), *def_id)).to_string();
+                let plain = symbol.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                if !plain || symbol.starts_with(|c: char| c.is_ascii_digit()) {
+                    return None;
+                }
+                rustc_codgen_clr_operand::static_data::add_static(*def_id, ctx);
+                Some(Err(symbol))
+            }
             _ => return None,
         });
     }
@@ -561,6 +580,17 @@ fn gnu_asm<'tcx>(
             },
         }
     }
+    // Assembly that uses the stack must not write over what the C function keeps below the stack pointer, where
+    // a function that calls nothing may keep 128 bytes. No operand is in memory, so the assembly does not see the
+    // stack pointer move.
+    let (skip, back) = if options.contains(InlineAsmOptions::NOSTACK) {
+        ("", "")
+    } else if options.contains(InlineAsmOptions::ATT_SYNTAX) {
+        ("leaq -128(%%rsp), %%rsp\\n", "\\nleaq 128(%%rsp), %%rsp")
+    } else {
+        ("lea rsp, [rsp - 128]\\n", "\\nlea rsp, [rsp + 128]")
+    };
+    text = format!("{skip}{text}{back}");
     if !options.contains(InlineAsmOptions::ATT_SYNTAX) {
         text = format!(".intel_syntax noprefix\\n{text}\\n.att_syntax prefix");
     }
