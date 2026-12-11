@@ -765,6 +765,7 @@ run_test! {arthm,cmp,stable}
 run_test! {arthm,greater_than,stable}
 run_test! {arthm,max,stable}
 run_test! {arthm,mul,stable}
+run_test! {arthm,nan_branches,stable}
 run_test! {arthm,not,stable}
 run_test! {arthm,num_test,stable}
 run_test! {arthm,shift,stable}
