@@ -89,8 +89,21 @@ exec 9>&-
 # crates of the workspace alone, which are the ones tcc compiles: gcc inlines for itself in the dependencies, where
 # the flags only made more C for it. The wrapper is bash: a shell that drops the environment variables whose names
 # it could not assign (cargo's CARGO_BIN_EXE_<name> of a name with a dash) breaks the crates that read them.
+#
+# A crate the profile builds at the first level of optimisation is built at none. At a level above none the
+# compiler writes a copy of an inline function into each of a crate's parts that calls it, for the code generator
+# to inline there, and tcc inlines nothing: a third of a large crate's C was such copies. At none it writes one
+# for the crate. The MIR optimiser runs as the flags say at either level.
 wrapper="$made/workspace-rustc"
-printf '#!/bin/bash\nexec "$@" $TCC_CARGO_WORKSPACE_FLAGS\n' > "$wrapper.$$" && chmod +x "$wrapper.$$" && mv "$wrapper.$$" "$wrapper"
+cat > "$wrapper.$$" <<'WRAPPER'
+#!/bin/bash
+args=("$@")
+for at in "${!args[@]}"; do
+  [ "${args[$at]}" != opt-level=1 ] || args[$at]=opt-level=0
+done
+exec "${args[@]}" $TCC_CARGO_WORKSPACE_FLAGS
+WRAPPER
+chmod +x "$wrapper.$$" && mv "$wrapper.$$" "$wrapper"
 export RUSTC_WORKSPACE_WRAPPER="$wrapper"
 export TCC_CARGO_WORKSPACE_FLAGS="-Zmir-opt-level=3 -Zinline-mir=yes -Zinline-mir-threshold=500 -Zinline-mir-hint-threshold=1000 -Zcross-crate-inline-threshold=300"
 export CC=gcc CC_FAST="$tcc"
