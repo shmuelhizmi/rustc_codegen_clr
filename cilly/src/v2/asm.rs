@@ -266,18 +266,66 @@ impl Assembly {
             "Could not return a methoddef, because a method def is already present."
         );
     }
-    /// Optimizes the assembly uitill all fuel is consumed, or no more progress can be made
+    /// Optimizes the assembly until no method changes any more, or all fuel is consumed.
+    ///
+    /// The first pass is over every method. A later pass is over the methods the pass before it changed, and
+    /// over the callers of those of them that are now short enough to be written in place of a call to them
+    /// (`opt::inline`): a pass changes no other method. So a method that has settled is not gone over again, as
+    /// it was while every pass went over every method for as long as there was fuel.
     pub fn opt(&mut self, fuel: &mut OptFuel) {
         let mut cache = SideEffectInfoCache::default();
-        while !fuel.exchausted() {
-            let prev = fuel.clone();
-            self.opt_sigle_pass(fuel, &mut cache);
-            // No fuel consumed, progress can't be made, break.
-            if *fuel == prev {
-                break;
+        let mut todo: Vec<MethodDefIdx> = self.method_defs.keys().copied().collect();
+        // Who calls each method, by the bodies last seen: a call is never dropped from the list, which only
+        // costs a look at a method that had no need of one.
+        let mut callers: FxHashMap<Interned<MethodRef>, Vec<MethodDefIdx>> = FxHashMap::default();
+        let mut aliases: FxHashMap<Interned<MethodRef>, Vec<MethodDefIdx>> = FxHashMap::default();
+        for (alias, def) in &self.method_defs {
+            if let MethodImpl::AliasFor(target) = def.implementation() {
+                aliases.entry(*target).or_default().push(*alias);
             }
-            //let _pass_min_cost: bool = fuel.consume(1);
         }
+        let (mut first, mut passes, mut runs) = (true, 0_u64, 0_u64);
+        while !todo.is_empty() && !fuel.exchausted() {
+            let mut changed = Vec::new();
+            for method in &todo {
+                let mut tmp_method = self.borrow_methoddef(*method);
+                let before = tmp_method.implementation().clone();
+                tmp_method.optimize(self, &mut cache, fuel);
+                tmp_method.remove_dead_blocks(self);
+                let is_changed = *tmp_method.implementation() != before;
+                if first || is_changed {
+                    for called in tmp_method.called(self) {
+                        callers.entry(called).or_default().push(*method);
+                    }
+                }
+                if is_changed {
+                    changed.push(*method);
+                }
+                self.return_methoddef(*method, tmp_method);
+                runs += 1;
+                if fuel.exchausted() {
+                    break;
+                }
+            }
+            (first, passes) = (false, passes + 1);
+            let mut next: FxHashSet<MethodDefIdx> = changed.iter().copied().collect();
+            for method in &changed {
+                if !self.method_defs[method].is_short(self) {
+                    continue;
+                }
+                // The method, and every name it is called by.
+                let mut names = vec![method.0];
+                while let Some(name) = names.pop() {
+                    next.extend(callers.get(&name).into_iter().flatten().copied());
+                    names.extend(aliases.get(&name).into_iter().flatten().map(|alias| alias.0));
+                }
+            }
+            todo = next.into_iter().collect();
+            todo.sort_unstable_by_key(|method| method.0.inner());
+        }
+        crate::utilis::record_count("opt_passes", passes);
+        crate::utilis::record_count("opt_runs", runs);
+        crate::utilis::record_count("opt_methods", self.method_defs.len() as u64);
     }
     /// Optimizes the assembly, cosuming some fuel. This performs a single optimization pass.
     pub fn opt_sigle_pass(&mut self, fuel: &mut OptFuel, cache: &mut SideEffectInfoCache) {

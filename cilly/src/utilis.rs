@@ -446,3 +446,14 @@ pub fn record_timing(phase: &str, start: std::time::Instant) {
         let _ = writeln!(file, "{phase} {}", start.elapsed().as_millis());
     }
 }
+
+/// Appends a count to the file `RCL_TIMINGS` names, when it is set: one `<name> <count>` line.
+pub fn record_count(name: &str, count: u64) {
+    use std::io::Write;
+    let Ok(path) = std::env::var("RCL_TIMINGS") else {
+        return;
+    };
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{name} {count}");
+    }
+}

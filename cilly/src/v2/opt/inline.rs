@@ -79,8 +79,9 @@ pub fn trivial_inline_call(
     fuel: &mut OptFuel,
     asm: &mut Assembly,
 ) -> CILNode {
-    // Check if the calle is a method defined in this assembly.
-    let Some(def) = asm.method_def_from_ref(calle).cloned() else {
+    // Check if the calle is a method defined in this assembly, and short enough to stand in place of the call:
+    // a copy of any other method is made for nothing, and a call to one is met at every pass over its caller.
+    let Some(def) = asm.method_def_from_ref(calle).filter(|def| def.is_short(asm)).cloned() else {
         return CILNode::call(calle, call_args);
     };
     // Check if the calle is a static method
@@ -149,8 +150,8 @@ pub fn inline_trivial_call_root(
     fuel: &mut OptFuel,
     asm: &mut Assembly,
 ) -> CILRoot {
-    // Check if the calle is a method defined in this assembly.
-    let Some(def) = asm.method_def_from_ref(calle).cloned() else {
+    // Check if the calle is a method defined in this assembly, and short enough to stand in place of the call.
+    let Some(def) = asm.method_def_from_ref(calle).filter(|def| def.is_short(asm)).cloned() else {
         return CILRoot::call(calle, call_args);
     };
     // Check if the calle is a static method

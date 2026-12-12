@@ -266,6 +266,43 @@ impl MethodDef {
     pub fn implementation(&self) -> &MethodImpl {
         &self.implementation
     }
+    /// The methods this one calls by name, each once.
+    #[must_use]
+    pub fn called(&self, asm: &Assembly) -> Vec<Interned<MethodRef>> {
+        let MethodImpl::MethodBody { blocks, .. } = &self.implementation else {
+            return vec![];
+        };
+        let mut called = Vec::new();
+        let mut nodes: Vec<Interned<CILNode>> = Vec::new();
+        for root in blocks.iter().flat_map(BasicBlock::iter_roots) {
+            let root = asm.get_root(root);
+            if let CILRoot::Call(info) = root {
+                called.push(info.0);
+            }
+            nodes.extend(root.nodes().iter().map(|node| **node));
+            while let Some(node) = nodes.pop() {
+                let node = &asm[node];
+                if let CILNode::Call(info) = node {
+                    called.push(info.0);
+                }
+                nodes.extend(node.child_nodes());
+            }
+        }
+        called.sort_unstable_by_key(Interned::inner);
+        called.dedup();
+        called
+    }
+    /// Whether the method is one block with no handler and no locals: what a call to it can be replaced by
+    /// (`opt::inline`), if the block is short enough.
+    #[must_use]
+    pub fn is_short(&self, asm: &Assembly) -> bool {
+        match self.resolved_implementation(asm) {
+            MethodImpl::MethodBody { blocks, locals } => {
+                matches!(&blocks[..], [block] if block.handler().is_none()) && locals.is_empty()
+            }
+            _ => false,
+        }
+    }
     #[must_use]
     pub fn resolved_implementation<'asm: 'method, 'method>(
         &'method self,
