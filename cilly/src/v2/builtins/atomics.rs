@@ -170,9 +170,12 @@ pub fn generate_atomic(
         let call = compare_exchange(asm, int, ldarg_0, op, ldloc_0);
 
         let tpe = Type::Int(int);
-        let zero = asm.alloc_node(int.zero());
+        // The first guess at the value is the value read: a guess of zero cost every operation on a value that
+        // is not zero a second exchange, the first having only told it the value.
+        let held = asm.alloc_type(tpe);
+        let read = asm.alloc_node(CILNode::LdInd { addr: ldarg_0, tpe: held, volatile: true });
         let entry_block = vec![
-            asm.alloc_root(CILRoot::StLoc(1, zero)),
+            asm.alloc_root(CILRoot::StLoc(1, read)),
             asm.alloc_root(CILRoot::Branch(Box::new((1, 0, None)))),
         ];
         let loop_block = vec![
