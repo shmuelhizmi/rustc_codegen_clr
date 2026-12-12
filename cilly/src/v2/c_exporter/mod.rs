@@ -240,6 +240,12 @@ impl CExporter {
             super::asm::USER_INIT,
             super::asm::ENTRYPOINT,
         ];
+        // A vector operation is a few lines that hand their operands' addresses to the header's function: the
+        // header says how a compiler that can writes both in place of the call (`RCL_INLINE`).
+        let name = &asm[def.name()];
+        if *def.access() == crate::Access::Private && (name.starts_with("simd_") || name.starts_with("rcl_llvm_x86_")) {
+            return "RCL_INLINE ";
+        }
         // Only a function of the crate itself has a name another object can know.
         if *def.access() == crate::Access::Private
             || &asm[asm[def.class()].name()] != super::asm::MAIN_MODULE
@@ -1739,7 +1745,8 @@ impl CExporter {
                 // The other objects name a function by its symbol. A function with a vector in its signature
                 // has a C name that says so after the symbol, and is defined under the symbol alone.
                 let symbol: &str = &asm[def.name()];
-                let named = self.unit && storage != "static " && mref_to_name(mref, asm) != symbol;
+                let local = storage.starts_with("static ") || storage == "RCL_INLINE ";
+                let named = self.unit && !local && mref_to_name(mref, asm) != symbol;
                 Self::export_method_decl(asm, (mref, named.then_some(symbol)), method_decls)?;
             }
         }

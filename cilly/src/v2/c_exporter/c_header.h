@@ -968,6 +968,13 @@ TYPEDEF_SIMDVECS_TYPE(_Float16, f16)
 TYPEDEF_SIMDVECS_TYPE(float, f32)
 TYPEDEF_SIMDVECS_TYPE(double, f64)
 
+/* A vector operation is written in place of each call to it by a compiler that does so: with a call for every
+   addition of two vectors, vector code is mostly calls. tcc writes nothing in place. */
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
+#define RCL_INLINE static inline __attribute__((always_inline))
+#else
+#define RCL_INLINE static inline
+#endif
 /* Vector operations. A vector is a struct that holds its elements, and every operation is a loop over them.
    Each function takes the address its result goes to and the address of each operand, whether a vector or a
    scalar, then `n`, the element count of the first operand, and `m`, that of the result. */
@@ -975,14 +982,14 @@ TYPEDEF_SIMDVECS_TYPE(double, f64)
 #define RCL_SIMD_BITS(T) (sizeof(T) * 8)
 #define RCL_SIMD_MAX(T) (RCL_SIMD_SIGNED(T) ? (T)(((uint64_t)1 << (RCL_SIMD_BITS(T) - 1)) - 1) : (T)~(T)0)
 #define RCL_SIMD_MIN(T) (RCL_SIMD_SIGNED(T) ? (T)((uint64_t)1 << (RCL_SIMD_BITS(T) - 1)) : (T)0)
-static inline int64_t rcl_simd_saturate_signed(int64_t x, int64_t y, int subtract, unsigned bits) {
+RCL_INLINE int64_t rcl_simd_saturate_signed(int64_t x, int64_t y, int subtract, unsigned bits) {
     int64_t max = (int64_t)(((uint64_t)1 << (bits - 1)) - 1), min = -max - 1;
     int64_t r = (int64_t)(subtract ? (uint64_t)x - (uint64_t)y : (uint64_t)x + (uint64_t)y);
     /* Only 64-bit elements can leave the 64 bits the sum is computed in. */
     if (subtract ? ((x ^ y) & (x ^ r)) < 0 : ((x ^ r) & (y ^ r)) < 0) return x < 0 ? min : max;
     return r < min ? min : r > max ? max : r;
 }
-static inline uint64_t rcl_simd_saturate_unsigned(uint64_t x, uint64_t y, int subtract, unsigned bits) {
+RCL_INLINE uint64_t rcl_simd_saturate_unsigned(uint64_t x, uint64_t y, int subtract, unsigned bits) {
     uint64_t max = bits == 64 ? ~(uint64_t)0 : ((uint64_t)1 << bits) - 1;
     if (subtract) return x < y ? 0 : x - y;
     return x + y < x || x + y > max ? max : x + y;
@@ -990,27 +997,27 @@ static inline uint64_t rcl_simd_saturate_unsigned(uint64_t x, uint64_t y, int su
 #define RCL_SIMD_SATURATE(T, SUBTRACT) (RCL_SIMD_SIGNED(T) \
     ? (T)rcl_simd_saturate_signed((int64_t)x, (int64_t)y, SUBTRACT, RCL_SIMD_BITS(T)) \
     : (T)rcl_simd_saturate_unsigned((uint64_t)x, (uint64_t)y, SUBTRACT, RCL_SIMD_BITS(T)))
-static inline uint64_t rcl_simd_bswap(uint64_t v, unsigned bits) {
+RCL_INLINE uint64_t rcl_simd_bswap(uint64_t v, unsigned bits) {
     uint64_t r = 0;
     for (unsigned i = 0; i < bits; i += 8) r |= ((v >> i) & 0xff) << (bits - 8 - i);
     return r;
 }
-static inline uint64_t rcl_simd_bitreverse(uint64_t v, unsigned bits) {
+RCL_INLINE uint64_t rcl_simd_bitreverse(uint64_t v, unsigned bits) {
     uint64_t r = 0;
     for (unsigned i = 0; i < bits; i++) r |= ((v >> i) & 1) << (bits - 1 - i);
     return r;
 }
-static inline uint64_t rcl_simd_ctlz(uint64_t v, unsigned bits) {
+RCL_INLINE uint64_t rcl_simd_ctlz(uint64_t v, unsigned bits) {
     unsigned zeros = 0;
     while (zeros < bits && !((v >> (bits - 1 - zeros)) & 1)) zeros++;
     return zeros;
 }
-static inline uint64_t rcl_simd_cttz(uint64_t v, unsigned bits) {
+RCL_INLINE uint64_t rcl_simd_cttz(uint64_t v, unsigned bits) {
     unsigned zeros = 0;
     while (zeros < bits && !((v >> zeros) & 1)) zeros++;
     return zeros;
 }
-static inline uint64_t rcl_simd_ctpop(uint64_t v, unsigned bits) {
+RCL_INLINE uint64_t rcl_simd_ctpop(uint64_t v, unsigned bits) {
     unsigned ones = 0;
     for (unsigned i = 0; i < bits; i++) ones += (v >> i) & 1;
     return ones;
@@ -1018,25 +1025,25 @@ static inline uint64_t rcl_simd_ctpop(uint64_t v, unsigned bits) {
 /* A float as the integer `T`, the way Rust's `as` converts it: out of range is the nearest bound, NaN is zero. */
 #define RCL_SIMD_FLOAT_TO_INT(T) (x != x ? (T)0 : x <= (double)RCL_SIMD_MIN(T) ? RCL_SIMD_MIN(T) : x >= (double)RCL_SIMD_MAX(T) ? RCL_SIMD_MAX(T) : (T)x)
 #define RCL_SIMD_UNARY(NAME, T, R, EXPR) \
-    static inline void rcl_simd_##NAME(void *res, void *a, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_##NAME(void *res, void *a, uintptr_t n, uintptr_t m) { \
         (void)m; \
         for (uintptr_t i = 0; i < n; i++) { T x = ((T *)a)[i]; ((R *)res)[i] = (R)(EXPR); } \
     }
 #define RCL_SIMD_BINARY(NAME, T, R, EXPR) \
-    static inline void rcl_simd_##NAME(void *res, void *a, void *b, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_##NAME(void *res, void *a, void *b, uintptr_t n, uintptr_t m) { \
         (void)m; \
         for (uintptr_t i = 0; i < n; i++) { T x = ((T *)a)[i]; T y = ((T *)b)[i]; ((R *)res)[i] = (R)(EXPR); } \
     }
 /* A reduction folds the elements into one value, `x`; an ordered one starts from a given value. */
 #define RCL_SIMD_REDUCE(NAME, T, EXPR) \
-    static inline void rcl_simd_reduce_##NAME(void *res, void *a, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_reduce_##NAME(void *res, void *a, uintptr_t n, uintptr_t m) { \
         (void)m; \
         T x = ((T *)a)[0]; \
         for (uintptr_t i = 1; i < n; i++) { T y = ((T *)a)[i]; x = (T)(EXPR); } \
         *(T *)res = x; \
     }
 #define RCL_SIMD_REDUCE_ORDERED(NAME, T, EXPR) \
-    static inline void rcl_simd_reduce_##NAME(void *res, void *a, void *start, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_reduce_##NAME(void *res, void *a, void *start, uintptr_t n, uintptr_t m) { \
         (void)m; \
         T x = *(T *)start; \
         for (uintptr_t i = 0; i < n; i++) { T y = ((T *)a)[i]; x = (T)(EXPR); } \
@@ -1051,26 +1058,26 @@ static inline uint64_t rcl_simd_ctpop(uint64_t v, unsigned bits) {
     RCL_SIMD_BINARY(le_##N, T, M, -(M)(x <= y)) \
     RCL_SIMD_BINARY(gt_##N, T, M, -(M)(x > y)) \
     RCL_SIMD_BINARY(ge_##N, T, M, -(M)(x >= y)) \
-    static inline void rcl_simd_splat_##N(void *res, void *val, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_splat_##N(void *res, void *val, uintptr_t n, uintptr_t m) { \
         (void)n; \
         for (uintptr_t i = 0; i < m; i++) ((T *)res)[i] = *(T *)val; \
     } \
-    static inline void rcl_simd_extract_##N(void *res, void *a, void *idx, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_extract_##N(void *res, void *a, void *idx, uintptr_t n, uintptr_t m) { \
         (void)n; (void)m; \
         *(T *)res = ((T *)a)[*(uint32_t *)idx]; \
     } \
-    static inline void rcl_simd_insert_##N(void *res, void *a, void *idx, void *val, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_insert_##N(void *res, void *a, void *idx, void *val, uintptr_t n, uintptr_t m) { \
         (void)m; \
         for (uintptr_t i = 0; i < n; i++) ((T *)res)[i] = ((T *)a)[i]; \
         ((T *)res)[*(uint32_t *)idx] = *(T *)val; \
     } \
-    static inline void rcl_simd_shuffle_##N(void *res, void *a, void *b, void *idx, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_shuffle_##N(void *res, void *a, void *b, void *idx, uintptr_t n, uintptr_t m) { \
         for (uintptr_t i = 0; i < m; i++) { \
             uint32_t at = ((uint32_t *)idx)[i]; \
             ((T *)res)[i] = at < n ? ((T *)a)[at] : ((T *)b)[at - n]; \
         } \
     } \
-    static inline void rcl_simd_select_bitmask_##N(void *res, void *bits, void *a, void *b, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_select_bitmask_##N(void *res, void *bits, void *a, void *b, uintptr_t n, uintptr_t m) { \
         (void)n; \
         for (uintptr_t i = 0; i < m; i++) \
             ((T *)res)[i] = (((uint8_t *)bits)[i / 8] >> (i % 8)) & 1 ? ((T *)a)[i] : ((T *)b)[i]; \
@@ -1105,19 +1112,19 @@ static inline uint64_t rcl_simd_ctpop(uint64_t v, unsigned bits) {
     RCL_SIMD_REDUCE_ORDERED(add_ordered_##N, T, (uint64_t)x + (uint64_t)y) \
     RCL_SIMD_REDUCE_ORDERED(mul_ordered_##N, T, (uint64_t)x * (uint64_t)y) \
     /* The mask of a vector: the top bit of each element. */ \
-    static inline void rcl_simd_bitmask_##N(void *res, void *a, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_bitmask_##N(void *res, void *a, uintptr_t n, uintptr_t m) { \
         (void)m; \
         memset(res, 0, (n + 7) / 8); \
         for (uintptr_t i = 0; i < n; i++) \
             ((uint8_t *)res)[i / 8] |= (uint8_t)((((U)((T *)a)[i] >> (RCL_SIMD_BITS(T) - 1)) & 1) << (i % 8)); \
     } \
-    static inline void rcl_simd_reduce_any_##N(void *res, void *a, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_reduce_any_##N(void *res, void *a, uintptr_t n, uintptr_t m) { \
         (void)m; \
         uint8_t any = 0; \
         for (uintptr_t i = 0; i < n; i++) any |= ((T *)a)[i] != 0; \
         *(uint8_t *)res = any; \
     } \
-    static inline void rcl_simd_reduce_all_##N(void *res, void *a, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_reduce_all_##N(void *res, void *a, uintptr_t n, uintptr_t m) { \
         (void)m; \
         uint8_t all = 1; \
         for (uintptr_t i = 0; i < n; i++) all &= ((T *)a)[i] != 0; \
@@ -1155,7 +1162,7 @@ static inline uint64_t rcl_simd_ctpop(uint64_t v, unsigned bits) {
     RCL_SIMD_REDUCE(max_##N, T, fmax##F(x, y)) \
     RCL_SIMD_REDUCE_ORDERED(add_ordered_##N, T, x + y) \
     RCL_SIMD_REDUCE_ORDERED(mul_ordered_##N, T, x * y) \
-    static inline void rcl_simd_fma_##N(void *res, void *a, void *b, void *c, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_fma_##N(void *res, void *a, void *b, void *c, uintptr_t n, uintptr_t m) { \
         (void)m; \
         for (uintptr_t i = 0; i < n; i++) ((T *)res)[i] = fma##F(((T *)a)[i], ((T *)b)[i], ((T *)c)[i]); \
     } \
@@ -1187,13 +1194,13 @@ RCL_SIMD_FLOAT(f64, double, int64_t, )
 
 /* The x86 instructions LLVM has intrinsics of its own for, under LLVM's names. A scalar form (`ss`, `sd`) works
    on the first element and copies the others from its first operand. */
-static inline void rcl_llvm_x86_sse_sfence(void) {}
-static inline void rcl_llvm_x86_sse2_lfence(void) {}
-static inline void rcl_llvm_x86_sse2_mfence(void) {}
+RCL_INLINE void rcl_llvm_x86_sse_sfence(void) {}
+RCL_INLINE void rcl_llvm_x86_sse2_lfence(void) {}
+RCL_INLINE void rcl_llvm_x86_sse2_mfence(void) {}
 /* A hint that memory will be read or written soon: nothing has to be done about it. */
 static inline void rcl_llvm_prefetch_p0(const void *at, int32_t write, int32_t locality, int32_t kind) { (void)at; (void)write; (void)locality; (void)kind; }
 /* The eight comparisons of `cmpps`; the last four are the first four negated, so they hold for a NaN. */
-static inline int rcl_x86_cmp(double x, double y, int predicate) {
+RCL_INLINE int rcl_x86_cmp(double x, double y, int predicate) {
     switch (predicate & 7) {
     case 0: return x == y;
     case 1: return x < y;
@@ -1206,55 +1213,55 @@ static inline int rcl_x86_cmp(double x, double y, int predicate) {
     }
 }
 /* A float as an integer the way the instructions convert it: what does not fit, and NaN, is the lowest integer. */
-static inline int32_t rcl_x86_i32(double x, int truncate) {
+RCL_INLINE int32_t rcl_x86_i32(double x, int truncate) {
     double r = truncate ? trunc(x) : rint(x);
     return r >= -2147483648.0 && r < 2147483648.0 ? (int32_t)r : INT32_MIN;
 }
-static inline int64_t rcl_x86_i64(double x, int truncate) {
+RCL_INLINE int64_t rcl_x86_i64(double x, int truncate) {
     double r = truncate ? trunc(x) : rint(x);
     return r >= -9223372036854775808.0 && r < 9223372036854775808.0 ? (int64_t)r : INT64_MIN;
 }
 #define RCL_X86_UNARY(PACKED, SCALAR, T, EXPR) \
-    static inline void rcl_simd_x86_##PACKED(void *res, void *a, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_x86_##PACKED(void *res, void *a, uintptr_t n, uintptr_t m) { \
         (void)m; \
         for (uintptr_t i = 0; i < n; i++) { T x = ((T *)a)[i]; ((T *)res)[i] = (T)(EXPR); } \
     } \
-    static inline void rcl_simd_x86_##SCALAR(void *res, void *a, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_x86_##SCALAR(void *res, void *a, uintptr_t n, uintptr_t m) { \
         (void)m; \
         T x = ((T *)a)[0]; \
         memcpy(res, a, n * sizeof(T)); \
         ((T *)res)[0] = (T)(EXPR); \
     }
 #define RCL_X86_BINARY(PACKED, SCALAR, T, EXPR) \
-    static inline void rcl_simd_x86_##PACKED(void *res, void *a, void *b, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_x86_##PACKED(void *res, void *a, void *b, uintptr_t n, uintptr_t m) { \
         (void)m; \
         for (uintptr_t i = 0; i < n; i++) { T x = ((T *)a)[i]; T y = ((T *)b)[i]; ((T *)res)[i] = (T)(EXPR); } \
     } \
-    static inline void rcl_simd_x86_##SCALAR(void *res, void *a, void *b, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_x86_##SCALAR(void *res, void *a, void *b, uintptr_t n, uintptr_t m) { \
         (void)m; \
         T x = ((T *)a)[0]; T y = ((T *)b)[0]; \
         memcpy(res, a, n * sizeof(T)); \
         ((T *)res)[0] = (T)(EXPR); \
     }
 #define RCL_X86_ORDER(NAME, T, OP) \
-    static inline void rcl_simd_x86_##NAME(void *res, void *a, void *b, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_x86_##NAME(void *res, void *a, void *b, uintptr_t n, uintptr_t m) { \
         (void)n; (void)m; \
         *(int32_t *)res = ((T *)a)[0] OP ((T *)b)[0]; \
     }
 #define RCL_X86_TO_INT(NAME, T, R, CONVERT, TRUNCATE) \
-    static inline void rcl_simd_x86_##NAME(void *res, void *a, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_x86_##NAME(void *res, void *a, uintptr_t n, uintptr_t m) { \
         (void)n; (void)m; \
         *(R *)res = CONVERT(((T *)a)[0], TRUNCATE); \
     }
 /* `P` is the instruction set, `V` and `S` end the names of its packed and scalar forms, `M` is the integer a
    comparison fills. */
 #define RCL_X86_FLOAT(P, V, S, T, M) \
-    static inline void rcl_simd_x86_##P##_cmp_##V(void *res, void *a, void *b, void *imm, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_x86_##P##_cmp_##V(void *res, void *a, void *b, void *imm, uintptr_t n, uintptr_t m) { \
         (void)m; \
         for (uintptr_t i = 0; i < n; i++) \
             ((M *)res)[i] = -(M)rcl_x86_cmp(((T *)a)[i], ((T *)b)[i], *(int8_t *)imm); \
     } \
-    static inline void rcl_simd_x86_##P##_cmp_##S(void *res, void *a, void *b, void *imm, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_x86_##P##_cmp_##S(void *res, void *a, void *b, void *imm, uintptr_t n, uintptr_t m) { \
         (void)m; \
         M first = -(M)rcl_x86_cmp(((T *)a)[0], ((T *)b)[0], *(int8_t *)imm); \
         memcpy(res, a, n * sizeof(T)); \
@@ -1286,14 +1293,14 @@ RCL_X86_UNARY(sse_rcp_ps, sse_rcp_ss, float, 1.0f / x)
 RCL_X86_UNARY(sse_rsqrt_ps, sse_rsqrt_ss, float, 1.0f / sqrtf(x))
 /* Floats to 32-bit integers; the two elements two doubles do not fill are zero. */
 #define RCL_X86_TO_INTS(NAME, T, TRUNCATE) \
-    static inline void rcl_simd_x86_##NAME(void *res, void *a, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_x86_##NAME(void *res, void *a, uintptr_t n, uintptr_t m) { \
         for (uintptr_t i = 0; i < m; i++) ((int32_t *)res)[i] = i < n ? rcl_x86_i32(((T *)a)[i], TRUNCATE) : 0; \
     }
 RCL_X86_TO_INTS(sse2_cvtps2dq, float, 0)
 RCL_X86_TO_INTS(sse2_cvttps2dq, float, 1)
 RCL_X86_TO_INTS(sse2_cvtpd2dq, double, 0)
 RCL_X86_TO_INTS(sse2_cvttpd2dq, double, 1)
-static inline void rcl_simd_x86_sse2_cvtsd2ss(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
+RCL_INLINE void rcl_simd_x86_sse2_cvtsd2ss(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
     (void)m;
     float first = (float)*(double *)b;
     memcpy(res, a, n * sizeof(float));
@@ -1301,7 +1308,7 @@ static inline void rcl_simd_x86_sse2_cvtsd2ss(void *res, void *a, void *b, uintp
 }
 /* Each element narrowed to half its width, held to the range of the narrow type: those of `a`, then those of `b`. */
 #define RCL_X86_PACK(NAME, T, R, MIN, MAX) \
-    static inline void rcl_simd_x86_##NAME(void *res, void *a, void *b, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_x86_##NAME(void *res, void *a, void *b, uintptr_t n, uintptr_t m) { \
         (void)m; \
         for (uintptr_t i = 0; i < n; i++) { \
             T x = ((T *)a)[i]; T y = ((T *)b)[i]; \
@@ -1333,7 +1340,7 @@ RCL_X86_PACK(sse2_packuswb_128, int16_t, uint8_t, 0, 255)
                      : : "D"((void *)(res)), "S"((void *)(a)), "d"((void *)(b)) : RCL_X86_CHANGED)
 /* An instruction that works on each 16 bytes by themselves, over vectors of BYTES bytes. */
 #define RCL_X86_LANES(NAME, BYTES, INSTRUCTION) \
-    static inline void rcl_simd_x86_##NAME(void *res, void *a, void *b, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_x86_##NAME(void *res, void *a, void *b, uintptr_t n, uintptr_t m) { \
         (void)n; (void)m; \
         for (uintptr_t at = 0; at < (BYTES); at += 16) \
             RCL_X86_PAIR(INSTRUCTION, (uint8_t *)res + at, (uint8_t *)a + at, (uint8_t *)b + at); \
@@ -1348,12 +1355,12 @@ RCL_X86_LANES(aesni_aesdec, 16, "0x66,0x0f,0x38,0xde,0xc1")
 RCL_X86_LANES(aesni_aesdeclast, 16, "0x66,0x0f,0x38,0xdf,0xc1")
 RCL_X86_LANES(sha256msg1, 16, "0x0f,0x38,0xcc,0xc1")
 RCL_X86_LANES(sha256msg2, 16, "0x0f,0x38,0xcd,0xc1")
-static inline void rcl_simd_x86_aesni_aesimc(void *res, void *a, uintptr_t n, uintptr_t m) {
+RCL_INLINE void rcl_simd_x86_aesni_aesimc(void *res, void *a, uintptr_t n, uintptr_t m) {
     (void)n; (void)m;
     RCL_X86_PAIR("0x66,0x0f,0x38,0xdb,0xc1", res, a, a);
 }
 /* The immediate, which picks the half of each operand, is part of the instruction: one of four. */
-static inline void rcl_simd_x86_pclmulqdq(void *res, void *a, void *b, void *imm, uintptr_t n, uintptr_t m) {
+RCL_INLINE void rcl_simd_x86_pclmulqdq(void *res, void *a, void *b, void *imm, uintptr_t n, uintptr_t m) {
     (void)n; (void)m;
     uint8_t which = *(uint8_t *)imm;
     if (which & 16) {
@@ -1365,7 +1372,7 @@ static inline void rcl_simd_x86_pclmulqdq(void *res, void *a, void *b, void *imm
     }
 }
 /* Two rounds of SHA-256: the state in xmm1 and xmm2, the words and constants in xmm0. */
-static inline void rcl_simd_x86_sha256rnds2(void *res, void *a, void *b, void *k, uintptr_t n, uintptr_t m) {
+RCL_INLINE void rcl_simd_x86_sha256rnds2(void *res, void *a, void *b, void *k, uintptr_t n, uintptr_t m) {
     (void)n; (void)m;
     __asm__ volatile(".byte 0xf3,0x0f,0x6f,0x0e\n" /* movdqu (%rsi), %xmm1 */
                      ".byte 0xf3,0x0f,0x6f,0x12\n" /* movdqu (%rdx), %xmm2 */
@@ -1376,7 +1383,7 @@ static inline void rcl_simd_x86_sha256rnds2(void *res, void *a, void *b, void *k
 }
 /* CRC-32C of a value after `crc`: the sum in rax, the value in rcx. */
 #define RCL_X86_CRC(NAME, SUM, T, INSTRUCTION) \
-    static inline void rcl_simd_x86_sse42_##NAME(void *res, void *crc, void *v, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_x86_sse42_##NAME(void *res, void *crc, void *v, uintptr_t n, uintptr_t m) { \
         (void)n; (void)m; \
         uint64_t sum = *(SUM *)crc, value = *(T *)v; \
         __asm__(".byte " INSTRUCTION : "+a"(sum) : "c"(value)); \
@@ -1388,13 +1395,13 @@ RCL_X86_CRC(crc32_32_32, uint32_t, uint32_t, "0xf2,0x0f,0x38,0xf1,0xc1")
 RCL_X86_CRC(crc32_64_64, uint64_t, uint64_t, "0xf2,0x48,0x0f,0x38,0xf1,0xc1")
 #endif
 #if !defined(RCL_X86_INSTRUCTIONS)
-static inline void rcl_simd_x86_sse2_pmadd_wd(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
+RCL_INLINE void rcl_simd_x86_sse2_pmadd_wd(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
     (void)n;
     int16_t *x = (int16_t *)a, *y = (int16_t *)b;
     for (uintptr_t i = 0; i < m; i++)
         ((int32_t *)res)[i] = (int32_t)((uint32_t)(x[2 * i] * y[2 * i]) + (uint32_t)(x[2 * i + 1] * y[2 * i + 1]));
 }
-static inline void rcl_simd_x86_sse2_psad_bw(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
+RCL_INLINE void rcl_simd_x86_sse2_psad_bw(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
     (void)n;
     uint8_t *x = (uint8_t *)a, *y = (uint8_t *)b;
     for (uintptr_t i = 0; i < m; i++) {
@@ -1407,7 +1414,7 @@ static inline void rcl_simd_x86_sse2_psad_bw(void *res, void *a, void *b, uintpt
 /* Every element shifted by one count, the low 64 bits of the second operand; a count of the element's width or
    more shifts every bit out. */
 #define RCL_X86_SHIFT(NAME, T, EXPR) \
-    static inline void rcl_simd_x86_##NAME(void *res, void *a, void *count, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_x86_##NAME(void *res, void *a, void *count, uintptr_t n, uintptr_t m) { \
         (void)m; \
         uint64_t c = *(uint64_t *)count; \
         uint64_t bits = RCL_SIMD_BITS(T); \
@@ -1426,7 +1433,7 @@ RCL_X86_SHIFT(sse2_psra_d, int32_t, x >> (c >= bits ? bits - 1 : c))
    C, so that any C compiler takes it; the processor's own instruction is used for the ones above alone. */
 #if !defined(RCL_X86_INSTRUCTIONS)
 /* Bytes picked by index within each 16 bytes; an index with its top bit set gives zero. */
-static inline void rcl_simd_x86_ssse3_pshuf_b_128(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
+RCL_INLINE void rcl_simd_x86_ssse3_pshuf_b_128(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
     (void)m;
     uint8_t *x = (uint8_t *)a, *y = (uint8_t *)b;
     for (uintptr_t i = 0; i < n; i++)
@@ -1435,7 +1442,7 @@ static inline void rcl_simd_x86_ssse3_pshuf_b_128(void *res, void *a, void *b, u
 #endif
 #define rcl_simd_x86_avx2_pshuf_b rcl_simd_x86_ssse3_pshuf_b_128
 /* Elements picked by index from the whole vector. */
-static inline void rcl_simd_x86_avx2_permd(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
+RCL_INLINE void rcl_simd_x86_avx2_permd(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
     (void)m;
     for (uintptr_t i = 0; i < n; i++) ((uint32_t *)res)[i] = ((uint32_t *)a)[((uint32_t *)b)[i] & (n - 1)];
 }
@@ -1444,7 +1451,7 @@ static inline void rcl_simd_x86_avx2_permd(void *res, void *a, void *b, uintptr_
 #define rcl_simd_x86_avx2_psad_bw rcl_simd_x86_sse2_psad_bw
 #if !defined(RCL_X86_INSTRUCTIONS)
 /* Unsigned bytes times signed bytes, each two neighbours added and held to 16 bits. */
-static inline void rcl_simd_x86_ssse3_pmadd_ub_sw_128(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
+RCL_INLINE void rcl_simd_x86_ssse3_pmadd_ub_sw_128(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
     (void)n;
     uint8_t *x = (uint8_t *)a;
     int8_t *y = (int8_t *)b;
@@ -1457,7 +1464,7 @@ static inline void rcl_simd_x86_ssse3_pmadd_ub_sw_128(void *res, void *a, void *
 #define rcl_simd_x86_avx2_pmadd_ub_sw rcl_simd_x86_ssse3_pmadd_ub_sw_128
 /* Every element shifted by the count in the same element of the second operand. */
 #define RCL_X86_SHIFTS(NAME, T, U, EXPR) \
-    static inline void rcl_simd_x86_##NAME(void *res, void *a, void *count, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_x86_##NAME(void *res, void *a, void *count, uintptr_t n, uintptr_t m) { \
         (void)m; \
         uint64_t bits = RCL_SIMD_BITS(T); \
         for (uintptr_t i = 0; i < n; i++) { \
@@ -1476,7 +1483,7 @@ RCL_X86_SHIFTS(avx2_psrav_d, int32_t, uint32_t, x >> (c >= bits ? bits - 1 : c))
 #define rcl_simd_x86_avx2_psrlv_q_256 rcl_simd_x86_avx2_psrlv_q
 #define rcl_simd_x86_avx2_psrav_d_256 rcl_simd_x86_avx2_psrav_d
 /* A vector read from memory at any alignment: the operand is the pointer. */
-static inline void rcl_simd_x86_sse3_ldu_dq(void *res, void *a, uintptr_t n, uintptr_t m) {
+RCL_INLINE void rcl_simd_x86_sse3_ldu_dq(void *res, void *a, uintptr_t n, uintptr_t m) {
     (void)n;
     memcpy(res, *(void **)a, m);
 }
@@ -1484,7 +1491,7 @@ static inline void rcl_simd_x86_sse3_ldu_dq(void *res, void *a, uintptr_t n, uin
 /* Elements read from memory at `base + offset * scale`, each where the top bit of its mask element is set; the
    others come from `src`. */
 #define RCL_X86_GATHER(NAME, OFFSET, T) \
-    static inline void rcl_simd_x86_##NAME(void *res, void *src, void *base, void *offsets, void *mask, void *scale, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_x86_##NAME(void *res, void *src, void *base, void *offsets, void *mask, void *scale, uintptr_t n, uintptr_t m) { \
         (void)n; \
         char *from = *(char **)base; \
         int64_t by = *(int8_t *)scale; \
@@ -1516,19 +1523,19 @@ static inline uint32_t rcl_x86_crc32c(uint32_t crc, uint64_t v, int bytes) {
     }
     return crc;
 }
-static inline void rcl_simd_x86_sse42_crc32_32_8(void *res, void *crc, void *v, uintptr_t n, uintptr_t m) {
+RCL_INLINE void rcl_simd_x86_sse42_crc32_32_8(void *res, void *crc, void *v, uintptr_t n, uintptr_t m) {
     (void)n; (void)m;
     *(uint32_t *)res = rcl_x86_crc32c(*(uint32_t *)crc, *(uint8_t *)v, 1);
 }
-static inline void rcl_simd_x86_sse42_crc32_32_16(void *res, void *crc, void *v, uintptr_t n, uintptr_t m) {
+RCL_INLINE void rcl_simd_x86_sse42_crc32_32_16(void *res, void *crc, void *v, uintptr_t n, uintptr_t m) {
     (void)n; (void)m;
     *(uint32_t *)res = rcl_x86_crc32c(*(uint32_t *)crc, *(uint16_t *)v, 2);
 }
-static inline void rcl_simd_x86_sse42_crc32_32_32(void *res, void *crc, void *v, uintptr_t n, uintptr_t m) {
+RCL_INLINE void rcl_simd_x86_sse42_crc32_32_32(void *res, void *crc, void *v, uintptr_t n, uintptr_t m) {
     (void)n; (void)m;
     *(uint32_t *)res = rcl_x86_crc32c(*(uint32_t *)crc, *(uint32_t *)v, 4);
 }
-static inline void rcl_simd_x86_sse42_crc32_64_64(void *res, void *crc, void *v, uintptr_t n, uintptr_t m) {
+RCL_INLINE void rcl_simd_x86_sse42_crc32_64_64(void *res, void *crc, void *v, uintptr_t n, uintptr_t m) {
     (void)n; (void)m;
     *(uint64_t *)res = rcl_x86_crc32c((uint32_t)*(uint64_t *)crc, *(uint64_t *)v, 8);
 }
@@ -1548,7 +1555,7 @@ static inline uint64_t rcl_x86_pdep(uint64_t a, uint64_t mask) {
     return out;
 }
 #define RCL_X86_BITS(NAME, T, FUNCTION) \
-    static inline void rcl_simd_x86_##NAME(void *res, void *a, void *mask, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_x86_##NAME(void *res, void *a, void *mask, uintptr_t n, uintptr_t m) { \
         (void)n; (void)m; \
         *(T *)res = (T)FUNCTION(*(T *)a, *(T *)mask); \
     }
@@ -1559,7 +1566,7 @@ RCL_X86_BITS(bmi_pdep_64, uint64_t, rcl_x86_pdep)
 #if !defined(RCL_X86_INSTRUCTIONS)
 /* The product of two 64-bit polynomials over the field of two elements: the immediate picks the half of each
    operand. */
-static inline void rcl_simd_x86_pclmulqdq(void *res, void *a, void *b, void *imm, uintptr_t n, uintptr_t m) {
+RCL_INLINE void rcl_simd_x86_pclmulqdq(void *res, void *a, void *b, void *imm, uintptr_t n, uintptr_t m) {
     (void)n; (void)m;
     uint8_t which = *(uint8_t *)imm;
     uint64_t x = ((uint64_t *)a)[which & 1], y = ((uint64_t *)b)[(which >> 4) & 1], low = 0, high = 0;
@@ -1636,7 +1643,7 @@ static inline void rcl_aes_round(void *res, void *a, void *key, int inverse, int
 }
 #if !defined(RCL_X86_INSTRUCTIONS)
 #define RCL_X86_AES(NAME, INVERSE, MIX) \
-    static inline void rcl_simd_x86_aesni_##NAME(void *res, void *a, void *key, uintptr_t n, uintptr_t m) { \
+    RCL_INLINE void rcl_simd_x86_aesni_##NAME(void *res, void *a, void *key, uintptr_t n, uintptr_t m) { \
         (void)n; (void)m; \
         rcl_aes_round(res, a, key, INVERSE, MIX); \
     }
@@ -1644,13 +1651,13 @@ RCL_X86_AES(aesenc, 0, 1)
 RCL_X86_AES(aesenclast, 0, 0)
 RCL_X86_AES(aesdec, 1, 1)
 RCL_X86_AES(aesdeclast, 1, 0)
-static inline void rcl_simd_x86_aesni_aesimc(void *res, void *a, uintptr_t n, uintptr_t m) {
+RCL_INLINE void rcl_simd_x86_aesni_aesimc(void *res, void *a, uintptr_t n, uintptr_t m) {
     (void)n; (void)m;
     memcpy(res, a, 16);
     rcl_aes_unmix((uint8_t *)res);
 }
 #endif
-static inline void rcl_simd_x86_aesni_aeskeygenassist(void *res, void *a, void *imm, uintptr_t n, uintptr_t m) {
+RCL_INLINE void rcl_simd_x86_aesni_aeskeygenassist(void *res, void *a, void *imm, uintptr_t n, uintptr_t m) {
     (void)n; (void)m;
     rcl_aes_boxes();
     uint32_t round = *(uint8_t *)imm;
@@ -1665,7 +1672,7 @@ static inline void rcl_simd_x86_aesni_aeskeygenassist(void *res, void *a, void *
 }
 /* SHA-1 and SHA-256, as the processor's instructions for them are defined. */
 static inline uint32_t rcl_x86_rol(uint32_t x, int by) { return (x << by) | (x >> (32 - by)); }
-static inline void rcl_simd_x86_sha1rnds4(void *res, void *a, void *b, void *imm, uintptr_t n, uintptr_t m) {
+RCL_INLINE void rcl_simd_x86_sha1rnds4(void *res, void *a, void *b, void *imm, uintptr_t n, uintptr_t m) {
     (void)n; (void)m;
     static const uint32_t constants[4] = {0x5A827999u, 0x6ED9EBA1u, 0x8F1BBCDCu, 0xCA62C1D6u};
     uint32_t *state = (uint32_t *)a, *words = (uint32_t *)b;
@@ -1679,20 +1686,20 @@ static inline void rcl_simd_x86_sha1rnds4(void *res, void *a, void *b, void *imm
     uint32_t out[4] = {D, C, B, A};
     memcpy(res, out, 16);
 }
-static inline void rcl_simd_x86_sha1nexte(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
+RCL_INLINE void rcl_simd_x86_sha1nexte(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
     (void)n; (void)m;
     uint32_t out[4];
     memcpy(out, b, 16);
     out[3] += rcl_x86_rol(((uint32_t *)a)[3], 30);
     memcpy(res, out, 16);
 }
-static inline void rcl_simd_x86_sha1msg1(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
+RCL_INLINE void rcl_simd_x86_sha1msg1(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
     (void)n; (void)m;
     uint32_t *x = (uint32_t *)a, *y = (uint32_t *)b;
     uint32_t out[4] = {y[2] ^ x[0], y[3] ^ x[1], x[0] ^ x[2], x[1] ^ x[3]};
     memcpy(res, out, 16);
 }
-static inline void rcl_simd_x86_sha1msg2(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
+RCL_INLINE void rcl_simd_x86_sha1msg2(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
     (void)n; (void)m;
     uint32_t *x = (uint32_t *)a, *y = (uint32_t *)b, out[4];
     out[3] = rcl_x86_rol(x[3] ^ y[2], 1);
@@ -1703,7 +1710,7 @@ static inline void rcl_simd_x86_sha1msg2(void *res, void *a, void *b, uintptr_t 
 }
 static inline uint32_t rcl_x86_ror(uint32_t x, int by) { return (x >> by) | (x << (32 - by)); }
 #if !defined(RCL_X86_INSTRUCTIONS)
-static inline void rcl_simd_x86_sha256rnds2(void *res, void *a, void *b, void *k, uintptr_t n, uintptr_t m) {
+RCL_INLINE void rcl_simd_x86_sha256rnds2(void *res, void *a, void *b, void *k, uintptr_t n, uintptr_t m) {
     (void)n; (void)m;
     uint32_t *s1 = (uint32_t *)a, *s2 = (uint32_t *)b, *wk = (uint32_t *)k;
     uint32_t A = s2[3], B = s2[2], C = s1[3], D = s1[2], E = s2[1], F = s2[0], G = s1[1], H = s1[0];
@@ -1715,7 +1722,7 @@ static inline void rcl_simd_x86_sha256rnds2(void *res, void *a, void *b, void *k
     uint32_t out[4] = {F, E, B, A};
     memcpy(res, out, 16);
 }
-static inline void rcl_simd_x86_sha256msg1(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
+RCL_INLINE void rcl_simd_x86_sha256msg1(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
     (void)n; (void)m;
     uint32_t *x = (uint32_t *)a, out[4];
     for (int i = 0; i < 4; i++) {
@@ -1724,7 +1731,7 @@ static inline void rcl_simd_x86_sha256msg1(void *res, void *a, void *b, uintptr_
     }
     memcpy(res, out, 16);
 }
-static inline void rcl_simd_x86_sha256msg2(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
+RCL_INLINE void rcl_simd_x86_sha256msg2(void *res, void *a, void *b, uintptr_t n, uintptr_t m) {
     (void)n; (void)m;
     uint32_t *x = (uint32_t *)a, *y = (uint32_t *)b, out[4];
     for (int i = 0; i < 4; i++) {
@@ -1759,21 +1766,21 @@ static inline void rcl_asm_xgetbv(uint32_t index, void *a, void *d)
     if (a) memcpy(a, &ax, 4);
     if (d) memcpy(d, &dx, 4);
 }
-static inline void rcl_simd_x86_xgetbv(void *res, void *index, uintptr_t n, uintptr_t m) {
+RCL_INLINE void rcl_simd_x86_xgetbv(void *res, void *index, uintptr_t n, uintptr_t m) {
     (void)n; (void)m;
     uint32_t half[2];
     rcl_asm_xgetbv(*(uint32_t *)index, &half[0], &half[1]);
     memcpy(res, half, 8);
 }
 /* The processor's count of cycles. */
-static inline void rcl_simd_x86_rdtsc(void *res, uintptr_t n, uintptr_t m) {
+RCL_INLINE void rcl_simd_x86_rdtsc(void *res, uintptr_t n, uintptr_t m) {
     (void)n; (void)m;
     uint32_t ax = 0, dx = 0;
     __asm__ volatile(".byte 0x0f, 0x31" : "=a"(ax), "=d"(dx));
     *(uint64_t *)res = (uint64_t)dx << 32 | ax;
 }
 /* The count, and after it the number the system gave the processor. */
-static inline void rcl_simd_x86_rdtscp(void *res, uintptr_t n, uintptr_t m) {
+RCL_INLINE void rcl_simd_x86_rdtscp(void *res, uintptr_t n, uintptr_t m) {
     (void)n; (void)m;
     uint32_t ax = 0, dx = 0, cx = 0;
     __asm__ volatile(".byte 0x0f, 0x01, 0xf9" : "=a"(ax), "=d"(dx), "=c"(cx));
