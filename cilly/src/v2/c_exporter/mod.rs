@@ -252,7 +252,15 @@ impl CExporter {
             || asm.is_internal(def.name())
             || own.contains(&&asm[def.name()])
         {
-            "static "
+            // A function the compiler gives each unit a copy of is one it means to be written in place of its
+            // calls: an `#[inline]` function, a closure, a function only this unit calls. `inline` says so to
+            // a C compiler that weighs it, which at its first level of optimisation gcc otherwise does for no
+            // function but one called once. tcc writes nothing in place and is told nothing.
+            if Self::is_tcc() {
+                "static "
+            } else {
+                "static inline "
+            }
         } else if asm.is_weak(def.name()) {
             "__attribute((weak)) "
         } else {
