@@ -119,6 +119,7 @@ pub mod compile_test;
 mod comptime;
 /// Locals that hold one constant, read where the constant lies.
 mod const_locals;
+mod moved_locals;
 /// Method compilation context
 mod fn_ctx;
 /// Signature of a function (inputs)->output

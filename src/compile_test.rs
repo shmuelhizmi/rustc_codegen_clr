@@ -837,6 +837,7 @@ run_test! {core,tuple_ord,stable}
 run_test! {core,zst_iter,stable}
 
 run_test! {types,adt_enum,stable}
+run_test! {types,moved_wrappers,stable}
 run_test! {types,f128,stable}
 run_test! {types,f16,stable}
 run_test! {types,aligned,stable}

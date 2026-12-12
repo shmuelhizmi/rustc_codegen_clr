@@ -367,6 +367,7 @@ pub fn add_fn<'tcx, 'asm, 'a: 'asm>(
     let main_module = ctx.main_module();
     let mut method = MethodDef::from_v1(&method, ctx, main_module);
     crate::const_locals::read_in_place(mir, &mut method, ctx);
+    crate::moved_locals::written_in_place(&mut method, ctx);
     if let Err(err) = method.typecheck(ctx) {
         ctx.tcx()
             .dcx()
