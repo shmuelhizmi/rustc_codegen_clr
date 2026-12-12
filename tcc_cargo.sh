@@ -40,11 +40,14 @@ sysroot="$made/sysroot"
 export RUSTC_BOOTSTRAP=1 C_MODE=1 C_OBJECTS=1
 
 # The rustc flags of a crate built for the target. tcc's code calls its runtime library for what other compilers do
-# inline, so it is linked whoever compiled the crate.
+# inline, so it is linked whoever compiled the crate. Every crate offers the copies it made of generic functions
+# to the crates that use it, the standard library too, as only a crate built without optimisation does by
+# itself: a crate then compiles no copy of its own of a function a crate before it compiled, and the copy it
+# runs is the one gcc made.
 target_flags() {
   local runtime
   runtime="$("$tcc" -print-search-dirs | sed -n 's/^install: //p')/libtcc1.a"
-  echo "-Cpanic=unwind -Zcodegen-backend=$backend -Clink-arg=-fuse-ld=mold -Clink-arg=-lm -Clink-arg=$runtime"
+  echo "-Cpanic=unwind -Zcodegen-backend=$backend -Zshare-generics=yes -Clink-arg=-fuse-ld=mold -Clink-arg=-lm -Clink-arg=$runtime"
 }
 
 make_backend() {
