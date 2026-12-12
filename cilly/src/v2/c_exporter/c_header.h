@@ -1744,14 +1744,16 @@ RCL_INLINE void rcl_simd_x86_sha256msg2(void *res, void *a, void *b, uintptr_t n
 #if defined(__x86_64__)
 /* The instructions `cpuid` and `xgetbv`: what the processor says of itself, less the instructions this header has
    no function for. A crate that asks before it uses one of those then takes its other code: nothing of AVX-512
-   and of what goes with it, no random numbers of the processor's, no half-width floats, no SSE4a. A null place
-   is a register nobody reads. */
+   and of what goes with it, no random numbers of the processor's, no half-width floats, no SSE4a. The SHA
+   instructions it has functions for and still does not say: a hash by them is vectors shuffled between each two,
+   which here are loops over their elements, and the tests of a program that hashes its files ran in half the
+   time on the hash's plain code. A null place is a register nobody reads. */
 static inline void rcl_asm_cpuid(uint32_t leaf, uint32_t sub, void *a, void *b, void *c, void *d)
 {
     uint32_t ax = leaf, bx = 0, cx = sub, dx = 0;
     __asm__("cpuid" : "=a"(ax), "=b"(bx), "=c"(cx), "=d"(dx) : "0"(ax), "2"(cx));
     if (leaf == 1) cx &= ~(((uint32_t)1 << 29) | ((uint32_t)1 << 30));
-    if (leaf == 7 && sub == 0) { bx &= 0x21880329u; cx = 0; dx = 0; }
+    if (leaf == 7 && sub == 0) { bx &= 0x01880329u; cx = 0; dx = 0; }
     if (leaf == 7 && sub != 0) { ax = 0; bx = 0; cx = 0; dx = 0; }
     if (leaf == 0x80000001u) cx &= ~((uint32_t)1 << 6);
     if (a) memcpy(a, &ax, 4);
