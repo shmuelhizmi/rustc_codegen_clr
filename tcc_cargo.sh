@@ -13,6 +13,12 @@
 # Needs an x86_64 Linux with rustup, git, make, gcc and mold, and a workspace on the compiler this checkout's
 # rust-toolchain.toml names. The target directory is target/tcc of the current
 # directory unless CARGO_TARGET_DIR names another; it shares nothing with a build by LLVM.
+#
+# TCC_CARGO_OPTIMISED names crates of the workspace, as rustc names them (counting_alloc, not counting-alloc),
+# with spaces between: gcc compiles them, whatever level the profile gives them. It is for the small crate every
+# test runs through, a global allocator or a lock, where tcc's code costs each test more than gcc's build costs
+# once. Cargo does not see the list change: a crate added to it or taken off is built again only when its source
+# is touched or the target directory is emptied.
 set -euo pipefail
 tcc_repository=https://github.com/shmuelhizmi/tinycc
 tcc_commit=8a4ebcf1d87b2674ba8c6aab29d1be686c2c2a76
@@ -93,11 +99,20 @@ exec 9>&-
 # A crate the profile builds at the first level of optimisation is built at none. At a level above none the
 # compiler writes a copy of an inline function into each of a crate's parts that calls it, for the code generator
 # to inline there, and tcc inlines nothing: a third of a large crate's C was such copies. At none it writes one
-# for the crate. The MIR optimiser runs as the flags say at either level.
+# for the crate. The MIR optimiser runs as the flags say at either level. A crate TCC_CARGO_OPTIMISED names is
+# built at the second level instead, the last level named being the one the compiler takes: that is where the
+# backend hands a crate to gcc.
 wrapper="$made/workspace-rustc"
 cat > "$wrapper.$$" <<'WRAPPER'
 #!/bin/bash
 args=("$@")
+name=
+for at in "${!args[@]}"; do
+  [ "${args[$at]}" != --crate-name ] || name=${args[$((at + 1))]}
+done
+case " $TCC_CARGO_OPTIMISED " in
+  *" ${name:-none} "*) exec "${args[@]}" $TCC_CARGO_WORKSPACE_FLAGS -Copt-level=2 ;;
+esac
 for at in "${!args[@]}"; do
   [ "${args[$at]}" != opt-level=1 ] || args[$at]=opt-level=0
 done
